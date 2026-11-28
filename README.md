@@ -4,6 +4,8 @@ Running [Omarchy](https://github.com/basecamp/omarchy) — Hyprland, Quickshell,
 the whole Basecamp desktop — on a ClockworkPi uConsole with a Raspberry Pi
 Compute Module 4, on Arch Linux ARM.
 
+This repository builds on the original uConsole guide by [DreadpiratePickles](https://github.com/DreadpiratePickles/omarchy-uconsole). Our contributions are bug fixes and expanded documentation.
+
 ![Omarchy running on the uConsole](docs/screenshot.png)
 
 Omarchy targets x86_64 Arch. This documents what actually has to change to get it
