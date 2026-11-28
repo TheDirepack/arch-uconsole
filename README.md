@@ -274,6 +274,16 @@ xdg-settings set default-web-browser chromium.desktop
 
 ---
 
+**Install Omarchy's systemd user units too.** The `omarchy` package copies
+`default/systemd/user/*` into `/usr/lib/systemd/user/`; a git checkout does not,
+and the first `omarchy update` then stops at a migration that restarts
+`omarchy-sleep-lock.service` ([docs/updating.md](docs/updating.md#2-migration-1785608166-repair-the-pre-suspend-lock-monitor)):
+
+```bash
+sudo cp -r /usr/share/omarchy/default/systemd/user/. /usr/lib/systemd/user/
+```
+
+
 ## Step 12: Panel rotation
 
 The 5 inch DSI panel is natively 720x1280 portrait and physically mounted
