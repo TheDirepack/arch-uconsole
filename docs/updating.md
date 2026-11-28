@@ -115,7 +115,7 @@ Migration `1786380259` "Remember Bluetooth on and off through the rfkill soft
 block" reads whether the adapter is powered and turns Bluetooth off with rfkill
 if it is not. On the uConsole the adapter can read as unpowered at that
 moment, and the block survives reboots. `bt-set-address.service`
-then fails, where installed with `OSError: [Errno 100] Network is down`.
+then fails with `OSError: [Errno 100] Network is down`.
 
 **Fix:**
 

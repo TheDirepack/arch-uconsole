@@ -272,8 +272,6 @@ sudo pacman -S --needed chromium
 xdg-settings set default-web-browser chromium.desktop
 ```
 
----
-
 **Install Omarchy's systemd user units too.** The `omarchy` package copies
 `default/systemd/user/*` into `/usr/lib/systemd/user/`; a git checkout does not,
 and the first `omarchy update` then stops at a migration that restarts
@@ -283,6 +281,7 @@ and the first `omarchy update` then stops at a migration that restarts
 sudo cp -r /usr/share/omarchy/default/systemd/user/. /usr/lib/systemd/user/
 ```
 
+---
 
 ## Step 12: Panel rotation
 
@@ -458,6 +457,12 @@ The onboard real time clock is worth doing first — it permanently fixes the wr
 clock problem from Step 6.
 
 ---
+
+## Known fixes
+
+- [Omarchy updates](docs/updating.md)
+- [Desktop fixes](docs/desktop-fixes.md)
+- [AIO V2 and ARM SDR fixes](docs/aio-sdr-fixes.md)
 
 ## Credits
 
