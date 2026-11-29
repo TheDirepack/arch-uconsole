@@ -169,6 +169,13 @@ Do **not** set an `XferCommand` to work around flaky downloads. Pacman runs
 external downloaders as the unprivileged `alpm` user, which cannot write to its
 own sync directory, and you get permission errors instead.
 
+From the uConsole project checkout, enable the SteamOS aarch64 package sources
+before the first system upgrade.
+
+```bash
+sudo ./scripts/install-steamos-repos.sh
+```
+
 ---
 
 ## Step 7: Remove the stock kernel, then upgrade
@@ -444,8 +451,8 @@ immediate timeout, not "disabled".
 
 ## SteamOS aarch64 package repositories
 
-See [SteamOS aarch64 repositories](docs/steamos-aarch64.md) for the opt-in pacman
-profile and commands to sync and search Valve’s Holo Core preview.
+See [SteamOS aarch64 repositories](docs/steamos-aarch64.md) to enable Valve’s Holo
+Core preview as `steam-core` and `steam-extra` in pacman.
 
 ---
 
