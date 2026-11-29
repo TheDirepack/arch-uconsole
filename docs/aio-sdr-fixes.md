@@ -186,8 +186,9 @@ PortAudio sink ("New Audio") and disable the RtAudio one. While you are in
 
 Two copies of SDR++ wait on each other's config lock (`ConfigManager locked,
 waiting...`) and fight over the radio. To avoid duplicate launches, use
-[`sdr-launch`](../scripts/sdr/sdr-launch), which checks for a running copy and focuses it when its window is available. Launch with `--autostart` to start receiving
-without pressing play.
+[`sdr-launch`](../scripts/sdr/sdr-launch), which skips launch when a copy is
+already running. Launch with `--autostart` to start receiving without pressing
+play.
 
 ### Smaller ones
 

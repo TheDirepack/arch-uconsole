@@ -6,13 +6,6 @@ if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]
 fi
 
 # ---------------------------------------------------------------------------
-# Omarchy environment. Omarchy defines OMARCHY_PATH and its PATH additions in a
-# POSIX bootstrap script; without this, none of the omarchy-* commands resolve
-# and theme tools cannot find their own directory.
-# ---------------------------------------------------------------------------
-[ -r /usr/share/omarchy/default/bash/env-bootstrap ] && \
-  emulate sh -c "source /usr/share/omarchy/default/bash/env-bootstrap"
-
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 # ---------------------------------------------------------------------------

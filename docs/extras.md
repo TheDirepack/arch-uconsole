@@ -58,7 +58,14 @@ sudo pacman -S bat
 
 ## keyd
 
-The right way to remap keys system-wide. See Step 13 in the main README.
+The uConsole keyboard has no Super key. To map Left Alt to Super and keep
+Right Alt available for shortcuts, install the included keyd configuration:
+
+```bash
+sudo pacman -S --needed keyd
+sudo install -Dm644 config/keyd-default.conf /etc/keyd/default.conf
+sudo systemctl enable --now keyd
+```
 
 ## Not available for aarch64
 

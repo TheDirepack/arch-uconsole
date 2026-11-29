@@ -17,7 +17,9 @@ mkdir -p "$STATE"
 
 usage() { echo "usage: aio-run RAIL[,RAIL...] -- command [args...] | aio-run --reap" >&2; exit 2; }
 is_on() { pinctrl get "${PIN[$1]}" 2>/dev/null | grep -q '| hi'; }
-notify() { command -v omarchy-notification-send >/dev/null && omarchy-notification-send "$@" >/dev/null 2>&1 || true; }
+notify() {
+  notify-send "$1" >/dev/null 2>&1 || printf '%s\n' "$1" >&2
+}
 
 # prune holders whose process is gone; print how many remain
 holders() {

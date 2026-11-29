@@ -1,19 +1,14 @@
-# Omarchy on the ClockworkPi uConsole
+# Arch Linux ARM on the ClockworkPi uConsole
 
-Running [Omarchy](https://github.com/basecamp/omarchy) — Hyprland, Quickshell, and
-the whole Basecamp desktop — on a ClockworkPi uConsole with a Raspberry Pi
-Compute Module 4, on Arch Linux ARM.
+Set up Arch Linux ARM on a ClockworkPi uConsole with a Raspberry Pi Compute
+Module 4. This guide covers the uConsole kernel and boot firmware, the AIO V2
+board, SDR tools, and Valve's optional aarch64 package repositories.
 
-This repository builds on the original uConsole guide by [DreadpiratePickles](https://github.com/DreadpiratePickles/omarchy-uconsole). Our contributions are bug fixes and expanded documentation.
+This repository builds on the original uConsole guide by
+[DreadpiratePickles](https://github.com/DreadpiratePickles/omarchy-uconsole).
 
-![Omarchy running on the uConsole](docs/screenshot.png)
-
-Omarchy targets x86_64 Arch. This documents what actually has to change to get it
-onto aarch64 and this specific handheld, including three defects in the upstream
-Arch image that will stop you dead if you do not know about them.
-
-**Verified on:** uConsole with CM4 Rev 1.1 (4 GB), AIO V2 expansion board,
-kernel `7.1.4-uconsole-cm4+`, Hyprland 0.56.1, Quickshell 0.3.1.
+The hardware setup was tested on a uConsole with a CM4 Rev 1.1 (4 GB),
+an AIO V2 expansion board, and kernel `7.1.4-uconsole-cm4+`.
 
 ---
 
@@ -208,7 +203,7 @@ sudo reboot
 
 ## Step 9: Enable compressed swap
 
-4 GB of RAM is not much for building packages. Do this before the desktop install.
+Compressed swap helps on 4 GB models when building packages.
 
 ```bash
 sudo pacman -S --needed zram-generator
@@ -224,221 +219,6 @@ sudo systemctl start dev-zram0.swap
 
 Note the second `systemctl start`. The setup service only creates and formats the
 device; a separate swap unit activates it.
-
----
-
-## Step 10: Install the desktop
-
-**120 of Omarchy's 147 packages exist for aarch64, including `quickshell`**, which
-drives its entire bar and shell. See [docs/package-status.md](docs/package-status.md)
-for the full breakdown of what is missing.
-
-```bash
-sudo pacman -S --needed $(tr '\n' ' ' < scripts/desktop-packages.txt)
-```
-
-Around 409 packages and 566 MB, all prebuilt. Nothing is compiled.
-
-This list deliberately omits LibreOffice, Kdenlive, OBS, Obsidian, Docker and the
-printing stack. They cost gigabytes for things you will not open on a 5 inch
-screen. Add them back if you disagree.
-
----
-
-## Step 11: Deploy Omarchy
-
-```bash
-./scripts/deploy-omarchy.sh
-```
-
-This clones Omarchy to `/usr/share/omarchy`, links its ~440 commands into both
-`/usr/bin` and `/usr/local/bin`, installs the profile and session files, and seeds
-`~/.config`.
-
-**Link into `/usr/bin`, not just `/usr/local/bin`.** Several Omarchy scripts call
-siblings by absolute path, and they fail with "No such file or directory" otherwise.
-
-Omarchy's terminal launcher needs `xdg-terminal-exec`, which has no ARM binary but
-is architecture independent and builds in seconds:
-
-```bash
-git clone https://aur.archlinux.org/xdg-terminal-exec.git
-cd xdg-terminal-exec && makepkg -si --noconfirm
-cp /usr/share/omarchy/default/xdg-terminal-exec/hyprland-xdg-terminals.list ~/.config/xdg-terminals.list
-```
-
-Install a browser too, or every browser shortcut silently does nothing:
-
-```bash
-sudo pacman -S --needed chromium
-xdg-settings set default-web-browser chromium.desktop
-```
-
-**Install Omarchy's systemd user units too.** The `omarchy` package copies
-`default/systemd/user/*` into `/usr/lib/systemd/user/`; a git checkout does not,
-and the first `omarchy update` then stops at a migration that restarts
-`omarchy-sleep-lock.service` ([docs/updating.md](docs/updating.md#2-migration-1785608166-repair-the-pre-suspend-lock-monitor)):
-
-```bash
-sudo cp -r /usr/share/omarchy/default/systemd/user/. /usr/lib/systemd/user/
-```
-
----
-
-## Step 12: Panel rotation
-
-The 5 inch DSI panel is natively 720x1280 portrait and physically mounted
-landscape, so it needs a rotation transform. Copy [config/monitors.lua](config/monitors.lua)
-to `~/.config/hypr/monitors.lua`.
-
-```lua
-hl.monitor({ output = "DSI-1", mode = "720x1280@60", position = "0x0", scale = 1, transform = 3 })
-```
-
-If the image is upside down, change `transform` to `1`.
-
-Other guides use `monitor=,1280x720@60,0x0,1` with no transform. That assumes a
-kernel where the panel reports landscape natively. On this one it does not.
-
----
-
-## Step 13: No Super key
-
-The uConsole keyboard has no Super/Windows key, and every Omarchy binding uses it.
-
-Do **not** solve this with Hyprland's `kb_options`. Remap at the kernel input
-layer with `keyd` so it applies in the console, in Hyprland, and in every
-application at once:
-
-```bash
-sudo pacman -S --needed keyd
-sudo cp config/keyd-default.conf /etc/keyd/default.conf
-sudo systemctl enable --now keyd
-```
-
-Left Alt becomes Super, so every Omarchy shortcut works. Right Alt is untouched,
-so Alt+Tab and menu shortcuts keep working.
-
-If you also set `altwin:swap_lalt_lwin` in Hyprland, the two cancel out. Pick one.
-
----
-
-## Step 14: Start the session
-
-There is no display manager here on purpose. A greeter would need its own rotation
-handling on this panel, which is one more thing to get wrong.
-
-```bash
-sudo mkdir -p /etc/systemd/system/getty@tty1.service.d
-sudo tee /etc/systemd/system/getty@tty1.service.d/autologin.conf <<'EOF'
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty -o "-p -f -- \\u" --noclear --autologin alarm %I $TERM
-EOF
-```
-
-```bash
-cat > ~/.bash_profile <<'EOF'
-[[ -f ~/.bashrc ]] && . ~/.bashrc
-if [[ -z $WAYLAND_DISPLAY && $XDG_VTNR == 1 ]]; then
-  exec Hyprland &> ~/.local/share/hyprland-session.log
-fi
-EOF
-```
-
-Autologin means physical access is root-equivalent. Reasonable for a handheld,
-your call.
-
----
-
-## Step 15: Themes
-
-All 22 Omarchy themes and their 92 backgrounds come with the repo clone.
-
-```bash
-omarchy-theme-set "Tokyo Night"
-```
-
-`OMARCHY_PATH` must be set or the command cannot find the theme directory. It is
-exported by `/etc/profile.d/omarchy.sh` in login shells, but not over
-non-interactive SSH.
-
----
-
-## Step 16: Omarchy's own packages
-
-**This is the part most ports miss.** Omarchy publishes PKGBUILDs for all 123 of
-its packages at [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs), and
-every tool you are "missing" already declares `aarch64` in its recipe. Upstream
-simply never publishes ARM binaries. They all build here.
-
-```bash
-./scripts/build-omarchy-pkgs.sh
-```
-
-That builds, in order:
-
-| Package | Language | Notes |
-|---|---|---|
-| `ttfx` | Rust | Terminal effects. Powers the screensaver. ~9 min on a CM4 |
-| `aether` | Go | Theming. Upstream ships an ARM64 binary; no compile |
-| `herdr` | Rust | Agent runtime |
-| `tensaku` | Rust | Needs GTK4 and libadwaita |
-| `cliamp` | Go | Audio player |
-| `omacalc`, `omacut`, `omawrite` | C++/Qt6 | The little Omarchy apps |
-| `omarchy-nvim` | any | Omarchy's Neovim config |
-| `tobi-try` | any | Ruby |
-| `yay` | Go | AUR helper |
-| `tzupdate` | Rust | |
-| `mise-bin` | prebuilt | Version manager |
-| `ttf-ia-writer`, `yaru-icon-theme` | any | Assets |
-
-Skip `ttf-jetbrains-mono-nerd-basic`; the official repos have the full
-`ttf-jetbrains-mono-nerd`, which is the same typeface.
-
-`ufw-docker` is left out because it pulls in Docker.
-
----
-
-## Step 17: The screensaver
-
-Omarchy's screensaver calls `ttfx`, and on a fresh ARM install you get the console
-flooded with `ttfx: command not found`.
-
-It is easy to assume this is unfixable. It is not. `ttfx` is open source at
-[omacom/ttfx](https://github.com/omacom/ttfx) — a Rust port of
-[terminaltexteffects](https://github.com/ChrisBuilds/terminaltexteffects) with all
-37 effects, byte-identical output to the Python original. It just has no published
-ARM binary.
-
-Do not try to substitute another program for it. The screensaver polls with
-`pgrep -x ttfx`, which matches on process name, so a wrapper script around a
-different binary leaves the loop spinning forever. Building the real thing is both
-easier and correct.
-
-It comes from Step 16 above, or build it directly:
-
-```bash
-git clone https://github.com/omacom/ttfx.git && cd ttfx
-cargo build --release
-sudo install -Dm755 target/release/ttfx /usr/local/bin/ttfx
-```
-
-Then seed the branding text it renders, which is not created for you:
-
-```bash
-mkdir -p ~/.config/omarchy/branding
-cp /usr/share/omarchy/logo.txt ~/.config/omarchy/branding/screensaver.txt
-```
-
-Timings live in `~/.config/omarchy/shell.json`:
-
-```json
-"idle": { "screensaver": 150, "lock": 600 }
-```
-
-If you ever do want it off, use a large number rather than `0`. Zero reads as an
-immediate timeout, not "disabled".
 
 ---
 
@@ -469,7 +249,6 @@ clock problem from Step 6.
 
 ## Known fixes
 
-- [Omarchy updates](docs/updating.md)
 - [Desktop fixes](docs/desktop-fixes.md)
 - [AIO V2 and ARM SDR fixes](docs/aio-sdr-fixes.md)
 
@@ -478,7 +257,6 @@ clock problem from Step 6.
 - [wdkdot/uconsole-arch](https://github.com/wdkdot/uconsole-arch) — the base image and kernel packaging
 - [ak-rex/ClockworkPi-linux](https://github.com/ak-rex/ClockworkPi-linux) — the uConsole kernel
 - [OuinOuin74/linux-clockwork-arch](https://github.com/OuinOuin74/linux-clockwork-arch) — alternative kernel, has Landlock
-- [basecamp/omarchy](https://github.com/basecamp/omarchy) — Omarchy itself
 - [hackergadgets/aiov2_ctl](https://github.com/hackergadgets/aiov2_ctl) — AIO V2 control tool
 - [PotatoMania](https://github.com/PotatoMania/uconsole-cm3-arch-image-builder) and [PeterCxy](https://typeblog.net/61092/arch-linux-arm-on-clockworkpi-uconsole-w-rpi-cm5-and-swaywm) — earlier Arch-on-uConsole work
 
