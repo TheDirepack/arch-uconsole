@@ -442,6 +442,13 @@ immediate timeout, not "disabled".
 
 ---
 
+## SteamOS aarch64 package repositories
+
+See [SteamOS aarch64 repositories](docs/steamos-aarch64.md) for the opt-in pacman
+profile and commands to sync and search Valve’s Holo Core preview.
+
+---
+
 ## Security tooling
 
 Optional. See [docs/security-tools.md](docs/security-tools.md) for a lean set of
