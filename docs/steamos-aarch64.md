@@ -4,6 +4,11 @@ The setup enables Valve’s Holo Core aarch64 preview in the system pacman
 configuration as `steam-core` and `steam-extra`. The repositories
 use Valve’s [`mash-20251118.3` snapshot](https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/).
 
+Upstream Arch Linux targets x86-64. The community-maintained uConsole image
+uses the separate Arch Linux ARM port. Valve’s preview repositories supply
+additional packages for this setup. [Arch Linux](https://archlinux.org/about/),
+[Arch Linux ARM](https://archlinuxarm.org/about)
+
 On an existing Arch Linux ARM installation, run the setup from this checkout.
 
 ```bash
