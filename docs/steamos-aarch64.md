@@ -18,5 +18,9 @@ If the uConsole kernel reports a Landlock error during the sync, add
 The profile uses a separate database because Valve and Arch Linux ARM both use
 the repository names `core` and `extra`. It enables syncing and searching only.
 Continue to use the system pacman configuration for uConsole kernel, firmware,
-and package updates. The preview provides open-source packages. The Steam client
-and Steam Frame interface are distributed separately.
+and package updates. Hyprland is available in [Arch Linux ARM’s aarch64 `extra`](https://archlinuxarm.org/packages/aarch64/hyprland).
+If your system already uses Omarchy’s `[omarchy]` aarch64 repository for Hyprland,
+keep using that source through your system pacman configuration.
+
+The preview provides open-source packages. The Steam client and Steam Frame
+interface are distributed separately.
