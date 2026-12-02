@@ -1,0 +1,57 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+case $1 in
+    plasma-bigscreen)
+        test -f /usr/share/wayland-sessions/plasma-bigscreen-wayland.desktop
+        install -d -m755 /etc/plasmalogin.conf.d
+        cat > /etc/plasmalogin.conf.d/10-uconsole.conf <<'CONFIG'
+[Greeter]
+PreselectedUser=alarm
+PreselectedSession=plasma-bigscreen-wayland.desktop
+CONFIG
+        systemctl --root=/ enable plasmalogin.service
+        ;;
+    niri-dux)
+        test -f /usr/share/wayland-sessions/niri.desktop
+        work=$(mktemp -d)
+        trap 'rm -rf -- "$work"' EXIT
+        archive="$work/dms-greeter-linux-arm64.tar.gz"
+        curl -fsSL --retry 3 https://github.com/duxlabs-dev/dux-greeter/releases/download/v2.1.2/dms-greeter-linux-arm64.tar.gz -o "$archive"
+        printf '%s  %s\n' 621262a97d7065f5451ae175f3d6682e9783b40d94022bab0eda05e41217009f "$archive" | sha256sum -c -
+        tar -xzf "$archive" -C "$work" dms-greeter-linux-arm64
+        install -Dm755 "$work/dms-greeter-linux-arm64" /usr/local/bin/dms-greeter
+        install -d -m755 /etc/greetd/niri
+        cat > /etc/greetd/config.toml <<'CONFIG'
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/local/bin/dms-greeter --command niri --config /etc/greetd/niri/config.kdl"
+user = "greeter"
+CONFIG
+        cat > /etc/greetd/niri/config.kdl <<'CONFIG'
+output "DSI-1" {
+    scale 1
+    transform "270"
+}
+
+hotkey-overlay {
+    skip-at-startup
+}
+CONFIG
+        install -d -o greeter -g greeter -m0750 /var/cache/dms-greeter \
+            /var/cache/dms-greeter/.local /var/cache/dms-greeter/.local/state
+        cat > /var/cache/dms-greeter/.local/state/memory.json <<'CONFIG'
+{"lastSuccessfulUser":"alarm","lastSessionId":"/usr/share/wayland-sessions/niri.desktop","lastSessionDesktopId":"niri"}
+CONFIG
+        chown greeter:greeter /var/cache/dms-greeter/.local/state/memory.json
+        niri validate -c /etc/greetd/niri/config.kdl
+        systemctl --root=/ enable greetd.service
+        ;;
+    *)
+        printf 'Unknown desktop profile: %s\n' "$1" >&2
+        exit 2
+        ;;
+esac
+systemctl --root=/ set-default graphical.target

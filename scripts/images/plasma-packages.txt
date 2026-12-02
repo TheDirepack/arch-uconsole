@@ -1,0 +1,13 @@
+breeze-plymouth
+cups
+cups-browsed
+fwupd
+haruna
+kde-applications-meta
+kwayland-integration
+phonon-qt6-vlc
+plasma-bigscreen
+plasma-meta
+plymouth-kcm
+tesseract-data-eng
+xsettingsd

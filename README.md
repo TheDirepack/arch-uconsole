@@ -21,6 +21,10 @@ below still applies afterward.
 
 You also need a second machine to prepare the card, and a microSD of 16 GB or more.
 
+If you’re flashing the prebuilt Core, Plasma Bigscreen, or Niri + Dux image,
+follow the [CM4 image first-boot guide](docs/desktop-images.md#first-boot).
+The steps below are for preparing the original `wdkdot/uconsole-arch` image.
+
 ---
 
 ## Step 1: Flash the base image
@@ -31,7 +35,6 @@ uConsole-patched kernel with working display, backlight and battery drivers.
 
 ```bash
 curl -LO https://github.com/wdkdot/uconsole-arch/releases/download/v2026.07.04/uconsole-arch-cm4.img.zst
-zstd -d uconsole-arch-cm4.img.zst
 ```
 
 Write it to the card, replacing `diskN` with your actual device. Check twice.
@@ -46,11 +49,11 @@ Default login is `alarm` / `alarm`, root password `root`.
 
 ## Step 2: Fix the missing boot firmware
 
-**This image will not boot as shipped.** Its boot partition contains the kernel,
-initramfs, device trees and overlays, but no Raspberry Pi VideoCore firmware at
-all. The CM4 bootloader loads `start4.elf` from the FAT partition before it can
-start the ARM cores, so without it you get a green power LED and a black screen
-that looks exactly like dead hardware.
+**The original July 4 base image is missing boot firmware.** Its boot partition
+contains the kernel, initramfs, device trees and overlays. The CM4 bootloader
+loads the missing VideoCore firmware, `start4.elf`, from the FAT partition before
+it can start the ARM cores. Without it you get a green power LED and a black
+screen.
 
 The kernel package declares only `coreutils`, `kmod` and `mkinitcpio` as
 dependencies, so nothing pulls the firmware in, and the image build script never
@@ -70,7 +73,7 @@ for f in start4.elf fixup4.dat start4x.elf fixup4x.dat start4cd.elf fixup4cd.dat
 done
 ```
 
-Eject, insert, and it boots.
+Unmount the boot partition before moving the card to the uConsole.
 
 ---
 
@@ -149,6 +152,9 @@ sudo timedatectl set-ntp true
 sudo timedatectl set-timezone America/New_York   # your zone
 ```
 
+If the clock stays wrong after Wi-Fi connects, see the
+[NetworkManager and NTP fix](docs/aio-sdr-fixes.md#systemd-networkd-stops-ntp-from-ever-running).
+
 The default `mirror.archlinuxarm.org` is a redirector that hands you a random
 backend, and some of them truncate transfers repeatedly. Pin known-good ones:
 
@@ -163,6 +169,13 @@ EOF
 Do **not** set an `XferCommand` to work around flaky downloads. Pacman runs
 external downloaders as the unprivileged `alpm` user, which cannot write to its
 own sync directory, and you get permission errors instead.
+
+From the uConsole project checkout, enable the SteamOS aarch64 package sources
+before the first system upgrade.
+
+```bash
+sudo ./scripts/install-steamos-repos.sh
+```
 
 ---
 
@@ -224,8 +237,15 @@ device; a separate swap unit activates it.
 
 ## SteamOS aarch64 package repositories
 
-See [SteamOS aarch64 repositories](docs/steamos-aarch64.md) for the opt-in pacman
-profile and commands to sync and search Valve’s Holo Core preview.
+See [SteamOS aarch64 repositories](docs/steamos-aarch64.md) to enable Valve’s Holo
+Core preview as `steam-core` and `steam-extra` in pacman.
+
+---
+
+## Desktop images
+
+See [CM4 desktop images](docs/desktop-images.md) for the Plasma Bigscreen and
+Niri with Dux Modular Shell builds.
 
 ---
 

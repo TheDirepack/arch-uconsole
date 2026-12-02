@@ -1,0 +1,97 @@
+#!/usr/bin/bash
+set -eu
+
+payload=/run/image-build
+profile=$(cat "$payload/profile")
+# Preserve the target's resolver configuration while using QEMU user networking.
+mv /etc/resolv.conf /etc/resolv.conf.image-build
+restore_resolver() {
+    rm -f /etc/resolv.conf
+    mv /etc/resolv.conf.image-build /etc/resolv.conf
+}
+trap restore_resolver EXIT
+printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+
+if [[ $profile == base ]]; then
+    resize2fs /dev/vda2
+    install -m 0644 "$payload"/firmware/*.elf "$payload"/firmware/*.dat "$payload"/firmware/*.bin /boot/
+    cat > /etc/pacman.d/mirrorlist <<'MIRRORS'
+Server = https://mirrors.dotsrc.org/archlinuxarm/$arch/$repo
+Server = https://mirrors.nju.edu.cn/archlinuxarm/$arch/$repo
+MIRRORS
+    sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+    # An initramfs filtered by autodetect would pick up the virtual controller.
+    sed -i '/^HOOKS=/s/\<autodetect\>[[:space:]]*//' /etc/mkinitcpio.conf
+    if pacman -Q linux-aarch64 >/dev/null 2>&1; then
+        pacman -R --noconfirm linux-aarch64
+    fi
+    pacman -Sy --needed --noconfirm archlinuxarm-keyring
+    pacman-key --populate archlinuxarm
+    pacman -Su --needed --noconfirm --noprogressbar linux-uconsole-cm4-git linux-firmware \
+        pipewire pipewire-pulse wireplumber zram-generator keyd sudo
+    if [[ -f /boot/overlays/clockworkpi-uconsole-cm4.dtbo ]]; then
+        sed -i 's/^dtoverlay=clockworkpi-uconsole$/dtoverlay=clockworkpi-uconsole-cm4/' /boot/config.txt
+    fi
+    kernel=$(sed -n '/^\[cm4\]/,/^\[cm5\]/s/^kernel=//p' /boot/config.txt)
+    overlay=$(sed -n 's/^dtoverlay=\(clockworkpi-uconsole[^,]*\)$/\1/p' /boot/config.txt | head -1)
+    test -s "/boot/$kernel"
+    test -s "/boot/overlays/$overlay.dtbo"
+    install -Dm644 "$payload/keyd-default.conf" /etc/keyd/default.conf
+    systemctl --root=/ enable keyd.service NetworkManager.service
+    systemctl --root=/ disable sshd.service
+    cat > /etc/systemd/zram-generator.conf <<'ZRAM'
+[zram0]
+zram-size = ram
+compression-algorithm = zstd
+ZRAM
+    usermod -aG wheel alarm
+    printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-wheel
+    chmod 0440 /etc/sudoers.d/10-wheel
+    visudo -cf /etc/sudoers
+    passwd -l root
+    chage -d 0 alarm
+    # The device generates its own machine ID and SSH host keys.
+    truncate -s 0 /etc/machine-id
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+elif [[ $profile == core ]]; then
+    resize2fs /dev/vda2
+    # Leave more space for package updates on the 28 GiB images.
+    tune2fs -m 1 /dev/vda2
+    "$payload/install-apps" "$profile"
+    "$payload/install-sdr" /var/cache/pacman/pkg/uconsole-sdr
+    initramfs=/boot/initramfs-linux-uconsole-cm4-git.img
+    if [[ ! -s $initramfs || ! $initramfs -nt /boot/vmlinuz-linux-uconsole-cm4-git ]]; then
+        mkinitcpio -p linux-uconsole-cm4-git
+    fi
+    test -s "$initramfs"
+    install -Dm644 "$payload/aio-v2/chrony.conf" /etc/chrony.conf
+    # NetworkManager handles Wi-Fi; chrony handles both online NTP and offline GPSD time sync.
+    systemctl --root=/ disable systemd-networkd.service systemd-networkd.socket \
+        systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket \
+        systemd-networkd-resolve-hook.socket systemd-networkd-wait-online.service \
+        systemd-timesyncd.service
+    systemctl --root=/ enable chronyd.service gpsd.socket gpsd.service
+    systemctl --root=/ set-default multi-user.target
+    "$payload/steamos/scripts/install-steamos-repos.sh"
+    printf '[options]\nArchitecture = aarch64\nDisableSandbox\nInclude = /etc/pacman.d/steamos-aarch64.conf\n' > "$payload/steam-sync.conf"
+    pacman --config "$payload/steam-sync.conf" -Sy --noprogressbar
+else
+    "$payload/install-apps" "$profile"
+    case $profile in
+        plasma-bigscreen)
+            install -Dm644 "$payload/rotate-panel.desktop" /etc/xdg/autostart/uconsole-rotate-panel.desktop
+            install -Dm755 "$payload/rotate-panel" /usr/local/libexec/uconsole-rotate-panel
+            ;;
+        niri-dux) ;;
+        *)
+            echo "Unknown image profile: $profile" >&2
+            exit 2
+            ;;
+    esac
+    "$payload/configure-graphical-login" "$profile"
+fi
+
+if [[ $profile != base ]]; then
+    pacman -Q > /etc/uconsole-image-packages.txt
+    printf '%s\n' "$profile" > /etc/uconsole-image-profile
+fi

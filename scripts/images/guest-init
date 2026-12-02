@@ -1,0 +1,62 @@
+#!/bin/sh
+set -eu
+/usr/bin/busybox --install -s /bin
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+# Alpine's ARM64 virt initramfs provides the VM drivers.
+trap 'if [ $? -ne 0 ]; then dmesg | tail -30; fi; sync; poweroff -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+ln -sf /proc/self/fd /dev/fd
+ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout
+ln -sf /proc/self/fd/2 /dev/stderr
+modprobe virtio_mmio
+modprobe virtio_blk
+modprobe virtio_net
+modprobe vfat
+modprobe squashfs
+mkdir /modloop
+mount -t squashfs -o ro /dev/vdb /modloop
+mount --bind /modloop/modules /lib/modules
+modprobe ext4
+ip link set lo up
+ip addr add 10.0.2.15/24 dev eth0
+ip link set eth0 up
+ip route add default via 10.0.2.2
+
+mkdir /target
+mount -t ext4 /dev/vda2 /target
+mount -t vfat /dev/vda1 /target/boot
+mount --bind /dev /target/dev
+mkdir -p /target/dev/pts
+mount -t devpts devpts /target/dev/pts
+mount -t proc proc /target/proc
+mount -t sysfs sysfs /target/sys
+mount -t tmpfs tmpfs /target/run
+mkdir -p /target/run/image-build
+mount --bind /payload /target/run/image-build
+if [ -f /payload/external-cache ]; then
+    mkdir /cache
+    mount -t ext4 /dev/vdc /cache
+    cp -a /target/var/cache/pacman/pkg/. /cache/
+    find /target/var/cache/pacman/pkg -maxdepth 1 -type f -delete
+    mount --bind /cache /target/var/cache/pacman/pkg
+fi
+if chroot /target /usr/bin/bash /run/image-build/provision; then
+    chroot /target /usr/bin/gpgconf --homedir /etc/pacman.d/gnupg --kill all
+    if [ -f /payload/external-cache ]; then
+        umount /target/var/cache/pacman/pkg
+        umount /cache
+    fi
+    for mountpoint in run/image-build run sys proc dev/pts dev; do
+        umount -l "/target/$mountpoint"
+    done
+    sync
+    umount /target/boot
+    umount /target
+    printf '\n%s\n' UCONSOLE_IMAGE_BUILD_OK
+else
+    echo UCONSOLE_IMAGE_BUILD_FAILED >&2
+    exit 1
+fi

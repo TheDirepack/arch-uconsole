@@ -1,0 +1,52 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+payload=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+case $1 in
+    core) profile=core ;;
+    plasma-bigscreen) profile=plasma ;;
+    niri-dux) profile=niri ;;
+    *) exit 2 ;;
+esac
+
+if [[ $profile == core ]]; then
+    operation=-Syu
+    mapfile -t packages < <(cat "$payload/"{common,sdr}-packages.txt)
+else
+    # Desktop images inherit the package databases and upgrades of the core.
+    operation=-S
+    mapfile -t packages < "$payload/$profile-packages.txt"
+fi
+pacman "$operation" --needed --noconfirm --noprogressbar "${packages[@]}"
+# Restore stock command files if package metadata survived an incomplete install.
+if ! runuser -l alarm -c 'command -v ls && ls --version'; then
+    pacman -S --noconfirm --noprogressbar coreutils
+    runuser -l alarm -c 'command -v ls && ls --version'
+fi
+
+if [[ $profile == core ]]; then
+    "$payload/install-mepo"
+    systemctl --root=/ enable bluetooth.service power-profiles-daemon.service
+elif [[ $profile == niri ]]; then
+    "$payload/install-dux-companions"
+    install -d -m755 -o alarm -g alarm /home/alarm/.config /home/alarm/.config/niri \
+        /home/alarm/.local /home/alarm/.local/share /home/alarm/.local/share/dbus-1 \
+        /home/alarm/.local/share/dbus-1/services
+    install -Dm644 -o alarm -g alarm "$payload/niri.kdl" /home/alarm/.config/niri/config.kdl
+    install -Dm644 -o alarm -g alarm "$payload/niri-mimeapps.list" /home/alarm/.config/mimeapps.list
+    install -Dm644 -o alarm -g alarm "$payload/org.freedesktop.secrets.service" \
+        /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service
+    install -d -m755 /etc/xdg/xdg-desktop-portal
+    cat > /etc/xdg/xdg-desktop-portal/niri-portals.conf <<'PORTALS'
+[preferred]
+default=gtk;
+org.freedesktop.impl.portal.Secret=gnome-keyring;
+PORTALS
+    runuser -u alarm -- niri validate -c /home/alarm/.config/niri/config.kdl
+    runuser -u alarm -- dms version
+    systemctl --global add-wants niri.service dms.service
+    systemctl --root=/ enable cups.socket
+elif [[ $profile == plasma ]]; then
+    systemctl --root=/ enable cups.socket
+fi
+pacman -Q "${packages[@]}"

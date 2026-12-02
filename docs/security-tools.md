@@ -8,24 +8,29 @@ it is not thousands of tools you will never open on a 5 inch screen.
 sudo pacman -S --needed $(tr '\n' ' ' < scripts/security-packages.txt)
 ```
 
+Or run [`scripts/install-sec-tools.sh`](../scripts/install-sec-tools.sh), which
+installs directly from [`scripts/security-packages.txt`](../scripts/security-packages.txt)
+and creates the `/usr/local/bin/exiftool` symlink automatically.
+
 ## What you get
 
 | Area | Tools |
 |---|---|
-| Scanning | `nmap`, `rustscan`, `masscan`, `arp-scan` |
-| Traffic | `tcpdump`, `wireshark-cli` (`tshark`), `termshark` |
-| Wireless | `aircrack-ng`, `hcxtools`, `hcxdumptool`, `wifite`, `reaver`, `macchanger`, `iw` |
+| Scanning | `nmap`, `rustscan`, `masscan`, `arp-scan`, `fping`, `whois` |
+| Traffic | `tcpdump`, `wireshark-cli` (`tshark`), `termshark`, `mitmproxy`, `sslscan`, `socat` |
+| Wireless | `aircrack-ng`, `hcxtools`, `hcxdumptool`, `wifite`, `reaver`, `bully`, `pixiewps`, `cowpatty`, `mdk4`, `wavemon`, `macchanger`, `iw` |
 | Web | `nikto`, `sqlmap`, `gobuster` |
 | Credentials | `hydra`, `hashcat` |
-| Reversing | `radare2`, `binwalk`, `strace`, `ltrace` |
-| Forensics | `foremost`, `testdisk`, `perl-image-exiftool` |
+| Reversing | `radare2`, `binwalk`, `checksec`, `patchelf`, `hexedit`, `strace`, `ltrace` |
+| Forensics | `foremost`, `testdisk`, `sleuthkit`, `yara`, `perl-image-exiftool`, `squashfs-tools`, `7zip`, `cabextract` |
 | Privacy | `tor`, `torsocks`, `proxychains-ng`, `openvpn`, `wireguard-tools` |
 | Exploits | `exploitdb` (`searchsploit`) |
-| Network basics | `bind` (`dig`), `traceroute`, `mtr`, `openbsd-netcat` |
+| Network basics | `bind` (`dig`), `traceroute`, `mtr`, `openbsd-netcat`, `ipcalc`, `rlwrap` |
 
 ## exiftool is not on your PATH
 
-Arch installs it into a Perl vendor directory that is not searched by default:
+If installing manually with `pacman` instead of `install-sec-tools.sh`, Arch
+installs `exiftool` into a Perl vendor directory that is not searched by default:
 
 ```bash
 sudo ln -sf /usr/bin/vendor_perl/exiftool /usr/local/bin/exiftool

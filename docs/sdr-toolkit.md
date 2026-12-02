@@ -5,8 +5,9 @@ desktop. Pairs with the AIO V2's RTL-SDR (see [aio-v2.md](aio-v2.md)).
 
 ```bash
 sudo pacman -S --needed rtl_433 multimon-ng inspectrum urh sox viking gqrx \
-  python-pipx soapysdr soapyrtlsdr soapyairspy soapyaudio soapyplutosdr \
-  hackrf airspy limesuite
+  gpsd gpsbabel python-pipx python-pyaudio python-pylibiio soapysdr soapyrtlsdr \
+  soapyairspy soapyaudio soapybladerf soapyhackrf soapyplutosdr soapyremote \
+  soapyuhd hackrf airspy limesuite picocom minicom lrzsz
 pipx install meshtastic
 pipx install PyGPSClient
 ```
@@ -21,27 +22,22 @@ pipx install PyGPSClient
 | `rtl_433` | Decode 433 MHz sensors: weather, tyre pressure, doors |
 | `multimon-ng` | Decode POCSAG pagers, APRS, DTMF |
 | `sox` | Audio piping between tools |
-| `viking` | GPS track / GPX viewer |
+| `viking` / `gpsbabel` | GPS track / GPX viewer and format converter |
 | `meshtastic` | LoRa mesh for the board's SX1262 |
 | `PyGPSClient` | GPS diagnostics — position, satellites, NMEA |
-| SoapySDR + backends | Hardware abstraction for RTL, Airspy, PlutoSDR, HackRF, LimeSDR |
+| `picocom` / `minicom` / `lrzsz` | Serial terminal emulators and X/Y/ZMODEM file transfer |
+| SoapySDR + backends | Hardware abstraction for RTL, Airspy, BladeRF, PlutoSDR, HackRF, LimeSDR, UHD, and SoapyRemote |
 
 `urh` is the centrepiece for security work: it demodulates an unknown signal,
 shows you the bitstream, and helps you work out the encoding — the job you would
 otherwise take to a much bigger machine.
 
-## SDR++ does not build on ARM
+## SDR++ on the CM4
 
-The obvious choice, and the one the AIO vendor forks as `sdrpp-brown`, is not
-installable here. The AUR `sdrpp-git` PKGBUILD declares `x86_64` only:
-
-```
-==> ERROR: sdrpp-git is not available for the 'aarch64' architecture.
-```
-
-`gqrx` covers the same receiver role. If you specifically want SDR++, you would
-have to patch the PKGBUILD's `arch` array and fix whatever the build then hits,
-which upstream has not done for a reason.
+The image builder uses the [aarch64 SDR++ recipe](../scripts/sdr/pkgs/sdrpp-git/PKGBUILD).
+It defaults to PortAudio for PipeWire and uses a smaller FFT for the CM4.
+The [ARM SDR fixes](aio-sdr-fixes.md#sdr) describe the source build and fixes for
+other radio applications.
 
 ## Not available for aarch64
 

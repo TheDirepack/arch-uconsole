@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Rotate uConsole panel
+Exec=/usr/local/libexec/uconsole-rotate-panel
+OnlyShowIn=KDE;
