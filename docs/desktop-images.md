@@ -114,14 +114,48 @@ and `libglycin-warmup.so`) are cross-compiled or repackaged natively on the host
 instead of inside the QEMU VM.
 
 ```bash
-./scripts/build-desktop-images.sh
+./scripts/build-desktop-images.sh [OPTIONS] [core|plasma-bigscreen|niri-dux ...]
 ```
 
-Pass `core`, `plasma-bigscreen`, or `niri-dux` to emit just that image. If
-`.image-build/cm4-core.img` already exists, requesting `plasma-bigscreen` or
-`niri-dux` alone reuses that Core image without rebuilding Core. The script
-stages downloads, archive extraction, boot firmware/`config.txt` updates, and
-static configuration overlays on the host into a read-only staging disk for the
-VM. It writes raw images, compressed archives and checksums to `images/`. Build
-logs and intermediate files are in `.image-build/`. Allow at least 60 GB of free
-space for all three profiles.
+Most preparation runs natively on the host and is packed into a read-only
+ext4 staging disk (`uconsole-stage`) for the guest:
+
+- **Package prefetch (`host-prefetch-packages`)**: syncs Arch Linux ARM package
+  databases (`pacman-sync`) and downloads profile packages (`pacman-pkg`) on the
+  host, omitting `.image-build/cache.img` so the VM installs from the read-only
+  staging disk without needing network downloads. (Set `UCONSOLE_SKIP_HOST_PREFETCH=1`
+  to fall back to VM downloads with `cache.img`.)
+- **Python wheelhouse (`host-build-wheels`)**: downloads/builds the ARM64 Python
+  wheels (`meshtastic`, `PyGPSClient`, `yattag`, `chirp`) on the host so the VM
+  installs the `/opt/uconsole-sdr/python` virtualenv offline. (Set
+  `UCONSOLE_SKIP_HOST_WHEELS=1` to stage raw `chirp-src` and use pip inside the VM.)
+- **Rootfs and systemd staging**: extracts upstream archives (SatDump, Dux
+  companions, SteamOS repo databases), patches boot firmware/`config.txt`, copies
+  static config overlays from `config/image/`, and stages pre-wired systemd
+  enablement symlinks before booting the guest.
+- **Minimal offline VM execution**: boots `qemu-system-aarch64` with adaptive
+  multi-threaded TCG (`-accel tcg,thread=multi,tb-size=512`), `min(host_cpus, 4)`
+  vCPUs (`UCONSOLE_VM_CPUS`), and `clamp(host_mem / 4, 2048, 4096)` MiB RAM
+  (`UCONSOLE_VM_MEMORY`) to run offline `pacman` installation, `mkinitcpio`, and
+  final system wiring.
+- **Checkpoint reuse and pipelined output**: reuses `.image-build/cm4-common.img`
+  and `.image-build/cm4-core.img` when present (requesting desktop profiles alone,
+  or passing `--reuse-core`, skips rebuilding Core). Output `.img.zst` and
+  `.img.zst.sha256` files are generated in a single pass via `zstd | tee | sha256sum`.
+
+| Option | Effect |
+| --- | --- |
+| `--host-only`, `--stage-only` | Run host staging (`prepare_host_stage` + `e2fsck -fn`) without booting QEMU or writing `images/` |
+| `--dry-run` | Print resolved profiles, checkpoint hit/miss plan, adaptive VM settings, parallel mode, and compression mode without locking or downloading |
+| `--parallel` | Build `plasma-bigscreen` and `niri-dux` concurrently once `cm4-core.img` is ready (requires host prefetch active) |
+| `--reuse-core` | Reuse existing `.image-build/cm4-core.img` if present instead of rebuilding Core |
+| `--rebuild-base` | Force rebuilding the `.image-build/cm4-common.img` base checkpoint |
+| `--rebuild-core` | Force rebuilding the `.image-build/cm4-core.img` core checkpoint |
+| `--fast-compress` | Pass `-1` to `zstd` for faster compression |
+| `--no-compress` | Write only raw `.img` files in `images/` (skip `.img.zst` and `.sha256`) |
+| `--no-raw` | Write only `.img.zst` and `.sha256` in `images/` (skip copying raw `.img`) |
+| `-h`, `--help` | Show CLI usage and environment overrides |
+
+It writes selected outputs to `images/`, while build logs and intermediate
+checkpoints remain in `.image-build/`. Allow at least 60 GB of free space for
+all three profiles.

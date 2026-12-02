@@ -26,26 +26,35 @@ ip link set eth0 up
 ip route add default via 10.0.2.2
 
 mkdir /target
-mount -t ext4 /dev/vda2 /target
+mount -t ext4 -o noatime,nodiratime,barrier=0,commit=600 /dev/vda2 /target
 mount -t vfat /dev/vda1 /target/boot
 mount --bind /dev /target/dev
 mkdir -p /target/dev/pts
 mount -t devpts devpts /target/dev/pts
 mount -t proc proc /target/proc
 mount -t sysfs sysfs /target/sys
+mkdir -p /target/tmp
+mount -t tmpfs tmpfs /target/tmp
 mount -t tmpfs tmpfs /target/run
 mkdir -p /payload/stage /target/run/image-build
 mount --bind /payload /target/run/image-build
 if [ -f /payload/has-stage ]; then
     mkdir -p /target/run/image-build/stage
     stage_dev=$(blkid 2>/dev/null | sed -n 's/^\([^:]*\):.*LABEL="uconsole-stage".*/\1/p' | head -n 1)
-    mount -t ext4 -o ro "${stage_dev:-/dev/vdd}" /target/run/image-build/stage
+    if [ -f /payload/external-cache ]; then
+        stage_fallback=/dev/vdd
+    else
+        stage_fallback=/dev/vdc
+    fi
+    mount -t ext4 -o ro "${stage_dev:-$stage_fallback}" /target/run/image-build/stage
 fi
 if [ -f /payload/external-cache ]; then
     mkdir /cache
     mount -t ext4 /dev/vdc /cache
-    cp -a /target/var/cache/pacman/pkg/. /cache/
-    find /target/var/cache/pacman/pkg -maxdepth 1 -type f -delete
+    if [ -n "$(find /target/var/cache/pacman/pkg -maxdepth 1 -type f | head -n 1)" ]; then
+        cp -a /target/var/cache/pacman/pkg/. /cache/
+        find /target/var/cache/pacman/pkg -maxdepth 1 -type f -delete
+    fi
     mount --bind /cache /target/var/cache/pacman/pkg
 fi
 if chroot /target /usr/bin/bash /run/image-build/provision; then
@@ -57,11 +66,12 @@ if chroot /target /usr/bin/bash /run/image-build/provision; then
     if [ -f /payload/has-stage ]; then
         umount /target/run/image-build/stage
     fi
-    for mountpoint in run/image-build run sys proc dev/pts dev; do
+    for mountpoint in run/image-build run tmp sys proc dev/pts dev; do
         umount -l "/target/$mountpoint"
     done
     sync
     umount /target/boot
+    fstrim /target 2>/dev/null || true
     umount /target
     printf '\n%s\n' UCONSOLE_IMAGE_BUILD_OK
 else

@@ -9,18 +9,27 @@ case $1 in
     *) exit 2 ;;
 esac
 
+pacman_cmd=(pacman)
+if [[ -n ${UCONSOLE_PACMAN_CONF:-} ]]; then
+    pacman_cmd+=(--config "$UCONSOLE_PACMAN_CONF")
+fi
+
 if [[ $profile == core ]]; then
-    operation=-Syu
+    if [[ -s "$payload/stage/pacman-sync/core.db" ]]; then
+        operation=-Su
+    else
+        operation=-Syu
+    fi
     mapfile -t packages < <(cat "$payload/"{common,sdr}-packages.txt)
 else
     # Desktop images inherit the package databases and upgrades of the core.
     operation=-S
     mapfile -t packages < "$payload/$profile-packages.txt"
 fi
-pacman "$operation" --needed --noconfirm --noprogressbar "${packages[@]}"
+"${pacman_cmd[@]}" "$operation" --needed --noconfirm --noprogressbar "${packages[@]}"
 # Restore stock command files if package metadata survived an incomplete install.
 if ! runuser -l alarm -c 'command -v ls && ls --version'; then
-    pacman -S --noconfirm --noprogressbar coreutils
+    "${pacman_cmd[@]}" -S --noconfirm --noprogressbar coreutils
     runuser -l alarm -c 'command -v ls && ls --version'
 fi
 
@@ -29,8 +38,17 @@ if [[ -d "$payload/stage/rootfs" ]]; then
 fi
 
 if [[ $profile == core ]]; then
-    "$payload/install-mepo"
-    systemctl --root=/ enable bluetooth.service power-profiles-daemon.service
+    if [[ ! -x /usr/local/bin/mepo || ! -s /usr/local/share/applications/mepo.desktop ]]; then
+        "$payload/install-mepo"
+    fi
+    if [[ ! ( -L /etc/systemd/system/bluetooth.target.wants/bluetooth.service \
+           && -e /etc/systemd/system/bluetooth.target.wants/bluetooth.service \
+           && -L /etc/systemd/system/dbus-org.bluez.service \
+           && -e /etc/systemd/system/dbus-org.bluez.service \
+           && -L /etc/systemd/system/graphical.target.wants/power-profiles-daemon.service \
+           && -e /etc/systemd/system/graphical.target.wants/power-profiles-daemon.service ) ]]; then
+        systemctl --root=/ enable bluetooth.service power-profiles-daemon.service
+    fi
 elif [[ $profile == niri ]]; then
     "$payload/install-dux-companions"
     install -d -m755 -o alarm -g alarm /home/alarm/.config /home/alarm/.config/niri \
@@ -57,9 +75,18 @@ PORTALS
     fi
     runuser -u alarm -- niri validate -c /home/alarm/.config/niri/config.kdl
     runuser -u alarm -- dms version
-    systemctl --global add-wants niri.service dms.service
-    systemctl --root=/ enable cups.socket
+    if [[ ! ( -L /etc/systemd/user/niri.service.wants/dms.service \
+           && -e /etc/systemd/user/niri.service.wants/dms.service ) ]]; then
+        systemctl --global add-wants niri.service dms.service
+    fi
+    if [[ ! ( -L /etc/systemd/system/sockets.target.wants/cups.socket \
+           && -e /etc/systemd/system/sockets.target.wants/cups.socket ) ]]; then
+        systemctl --root=/ enable cups.socket
+    fi
 elif [[ $profile == plasma ]]; then
-    systemctl --root=/ enable cups.socket
+    if [[ ! ( -L /etc/systemd/system/sockets.target.wants/cups.socket \
+           && -e /etc/systemd/system/sockets.target.wants/cups.socket ) ]]; then
+        systemctl --root=/ enable cups.socket
+    fi
 fi
 pacman -Q "${packages[@]}"

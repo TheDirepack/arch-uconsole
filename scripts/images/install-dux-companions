@@ -43,4 +43,7 @@ UNIT
 fi
 
 update-desktop-database /usr/local/share/applications
-systemctl --global enable dsearch.service
+if [[ ! ( -L /etc/systemd/user/graphical-session.target.wants/dsearch.service \
+       && -e /etc/systemd/user/graphical-session.target.wants/dsearch.service ) ]]; then
+    systemctl --global enable dsearch.service
+fi

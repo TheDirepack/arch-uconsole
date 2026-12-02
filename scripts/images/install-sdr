@@ -9,16 +9,26 @@ mkdir -p /usr/local/share/applications
 package_dir=$1
 stage_dir="$payload/stage"
 stage_pkgs="$stage_dir/sdr-pkgs"
+pacman_cmd=(pacman)
+if [[ -n ${UCONSOLE_PACMAN_CONF:-} ]]; then
+    pacman_cmd+=(--config "$UCONSOLE_PACMAN_CONF")
+fi
 # Prefer host-built/repackaged SDR packages when staged; otherwise share or build in VM.
-if [[ -s $stage_pkgs/libglycin-warmup.so ]]; then
-    pacman -U --needed --noconfirm --noprogressbar "$stage_pkgs/"*.pkg.tar.zst
-    install -Dm755 "$stage_pkgs/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
-elif [[ -s $package_dir/libglycin-warmup.so ]]; then
-    pacman -U --needed --noconfirm --noprogressbar "$package_dir/"*.pkg.tar.zst
-    install -Dm755 "$package_dir/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
+if compgen -G "$stage_pkgs/*.pkg.tar.zst" >/dev/null; then
+    "${pacman_cmd[@]}" -U --needed --noconfirm --noprogressbar "$stage_pkgs/"*.pkg.tar.zst
+    if [[ ! ( -x /usr/local/lib/libglycin-warmup.so && -s /usr/local/lib/libglycin-warmup.so ) ]]; then
+        install -Dm755 "$stage_pkgs/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
+    fi
+elif [[ -s $package_dir/libglycin-warmup.so ]] && compgen -G "$package_dir/*.pkg.tar.zst" >/dev/null; then
+    "${pacman_cmd[@]}" -U --needed --noconfirm --noprogressbar "$package_dir/"*.pkg.tar.zst
+    if [[ ! ( -x /usr/local/lib/libglycin-warmup.so && -s /usr/local/lib/libglycin-warmup.so ) ]]; then
+        install -Dm755 "$package_dir/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
+    fi
 else
     "$payload/build-sdr-packages" "$payload/sdr" "$package_dir"
-    install -Dm755 "$package_dir/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
+    if [[ ! ( -x /usr/local/lib/libglycin-warmup.so && -s /usr/local/lib/libglycin-warmup.so ) ]]; then
+        install -Dm755 "$package_dir/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
+    fi
 fi
 
 if [[ ! -x /usr/local/bin/viking ]]; then
@@ -29,7 +39,7 @@ exec /usr/bin/viking "$@"
 SCRIPT
     chmod 0755 /usr/local/bin/viking
 fi
-if [[ -f /usr/share/applications/viking.desktop ]]; then
+if [[ ! -s /usr/local/share/applications/viking.desktop && -f /usr/share/applications/viking.desktop ]]; then
     sed 's|^Exec=viking|Exec=/usr/local/bin/viking|' /usr/share/applications/viking.desktop \
         > /usr/local/share/applications/viking.desktop
 fi
@@ -48,11 +58,19 @@ if [[ ! -x /usr/local/bin/aio-run ]]; then
     install -Dm644 "$payload/aio-v2/60-gpio.rules" /etc/udev/rules.d/60-gpio.rules
     install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/user/
 fi
-systemctl --root=/ enable aio-rtc-fix.service bt-set-address.service
+if [[ ! ( -L /etc/systemd/system/sysinit.target.wants/aio-rtc-fix.service \
+       && -e /etc/systemd/system/sysinit.target.wants/aio-rtc-fix.service \
+       && -L /etc/systemd/system/bluetooth.target.wants/bt-set-address.service \
+       && -e /etc/systemd/system/bluetooth.target.wants/bt-set-address.service ) ]]; then
+    systemctl --root=/ enable aio-rtc-fix.service bt-set-address.service
+fi
 getent group gpio >/dev/null || groupadd -r gpio
 getent group rtlsdr >/dev/null || groupadd -r rtlsdr
 usermod -aG gpio,uucp,rtlsdr alarm
-systemctl --global enable aio-reap.timer
+if [[ ! ( -L /etc/systemd/user/timers.target.wants/aio-reap.timer \
+       && -e /etc/systemd/user/timers.target.wants/aio-reap.timer ) ]]; then
+    systemctl --global enable aio-reap.timer
+fi
 
 for overlay in i2c-rtc spi1-1cs; do
     test -s "/boot/overlays/$overlay.dtbo"
@@ -65,33 +83,46 @@ if ! grep -Fxq 'dtoverlay=spi1-1cs' /boot/config.txt; then
 fi
 sed -i 's/^# gpio=11=op,dh$/gpio=11=op,dh/' /boot/config.txt
 
-pacman -S --needed --noconfirm --noprogressbar python-pip python-setuptools python-wheel \
-    python-wxpython python-suds python-lark-parser libnotify
+if ! pacman -Q python-pip python-setuptools python-wheel python-wxpython python-suds python-lark-parser libnotify >/dev/null 2>&1; then
+    "${pacman_cmd[@]}" -S --needed --noconfirm --noprogressbar python-pip python-setuptools python-wheel \
+        python-wxpython python-suds python-lark-parser libnotify
+fi
 python -m venv --system-site-packages /opt/uconsole-sdr/python
 venv=/opt/uconsole-sdr/python/bin
-"$venv/pip" install --no-cache-dir meshtastic PyGPSClient yattag
-chirp_version=20261127
-if [[ -d "$stage_dir/chirp-src/chirp-$chirp_version" ]]; then
-    cp -a "$stage_dir/chirp-src/chirp-$chirp_version" "$build/"
-    chirp_src="$build/chirp-$chirp_version"
+if compgen -G "$stage_dir/pip-wheels/*.whl" >/dev/null; then
+    "$venv/pip" install --no-index --find-links "$stage_dir/pip-wheels" --no-cache-dir --progress-bar off --no-deps "$stage_dir/pip-wheels/"*.whl
 else
-    chirp_url="https://github.com/GaryScottMartin/chirp-next-mirror/releases/download/$chirp_version/chirp-$chirp_version.tar.gz"
-    curl -fsSL --retry 3 "$chirp_url" -o "$build/chirp.tar.gz"
-    printf '%s  %s\n' 8ffbb0c7ff335326ae79f075ddee803b6e9f79ad42c52411573bcef8f91d6ea3 "$build/chirp.tar.gz" | sha256sum -c -
-    tar -xzf "$build/chirp.tar.gz" -C "$build"
-    chirp_src="$build/chirp-$chirp_version"
+    "$venv/pip" install --no-cache-dir meshtastic PyGPSClient yattag
+    chirp_version=20261127
+    if [[ -d "$stage_dir/chirp-src/chirp-$chirp_version" ]]; then
+        cp -a "$stage_dir/chirp-src/chirp-$chirp_version" "$build/"
+        chirp_src="$build/chirp-$chirp_version"
+    else
+        chirp_url="https://github.com/GaryScottMartin/chirp-next-mirror/releases/download/$chirp_version/chirp-$chirp_version.tar.gz"
+        curl -fsSL --retry 3 "$chirp_url" -o "$build/chirp.tar.gz"
+        printf '%s  %s\n' 8ffbb0c7ff335326ae79f075ddee803b6e9f79ad42c52411573bcef8f91d6ea3 "$build/chirp.tar.gz" | sha256sum -c -
+        tar -xzf "$build/chirp.tar.gz" -C "$build"
+        chirp_src="$build/chirp-$chirp_version"
+    fi
+    "$venv/pip" install --no-cache-dir --no-deps --no-build-isolation "$chirp_src"
 fi
-"$venv/pip" install --no-cache-dir --no-deps --no-build-isolation "$chirp_src"
 for app in meshtastic pygpsclient chirp; do
     test -x "$venv/$app"
     ln -sfn "$venv/$app" "/usr/local/bin/$app"
 done
-if [[ ! -s /usr/local/share/pixmaps/chirp.png ]]; then
-    install -Dm644 "$chirp_src/chirp/share/chirp.png" /usr/local/share/pixmaps/chirp.png
-fi
-if [[ ! -s /usr/local/share/applications/chirp.desktop ]]; then
-    sed 's|^Exec=chirp|Exec=/usr/local/bin/chirp|' "$chirp_src/chirp/share/chirp.desktop" \
-        > /usr/local/share/applications/chirp.desktop
+if [[ ! -s /usr/local/share/pixmaps/chirp.png || ! -s /usr/local/share/applications/chirp.desktop ]]; then
+    if [[ -n ${chirp_src:-} ]]; then
+        chirp_share="$chirp_src/chirp/share"
+    else
+        chirp_share=$("$venv/python" -c 'import chirp, pathlib; print(pathlib.Path(chirp.__file__).parent / "share")')
+    fi
+    if [[ ! -s /usr/local/share/pixmaps/chirp.png ]]; then
+        install -Dm644 "$chirp_share/chirp.png" /usr/local/share/pixmaps/chirp.png
+    fi
+    if [[ ! -s /usr/local/share/applications/chirp.desktop ]]; then
+        sed 's|^Exec=chirp|Exec=/usr/local/bin/chirp|' "$chirp_share/chirp.desktop" \
+            > /usr/local/share/applications/chirp.desktop
+    fi
 fi
 if [[ ! -s /usr/local/share/applications/uconsole-pygpsclient.desktop ]]; then
     cat > /usr/local/share/applications/uconsole-pygpsclient.desktop <<'DESKTOP'
@@ -133,9 +164,11 @@ Icon=mepo
 Categories=Utility;Geography;Maps;
 DESKTOP
 fi
-update-desktop-database /usr/local/share/applications
+if [[ ! -s /usr/local/share/applications/mimeinfo.cache ]] \
+    || [[ -n $(find /usr/local/share/applications -maxdepth 1 -name '*.desktop' -newer /usr/local/share/applications/mimeinfo.cache 2>/dev/null) ]]; then
+    update-desktop-database /usr/local/share/applications
+fi
 
-ldconfig
 soapy_info=$(SoapySDRUtil --info 2>&1)
 printf '%s\n' "$soapy_info"
 for factory in airspy audio hackrf lime plutosdr rtlsdr; do

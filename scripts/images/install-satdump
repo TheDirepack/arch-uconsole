@@ -2,7 +2,13 @@
 set -euo pipefail
 
 prefix=/opt/uconsole-satdump
-pacman -S --needed --noconfirm --noprogressbar glfw jemalloc nng libaec orc ocl-icd
+pacman_cmd=(pacman)
+if [[ -n ${UCONSOLE_PACMAN_CONF:-} ]]; then
+    pacman_cmd+=(--config "$UCONSOLE_PACMAN_CONF")
+fi
+if ! pacman -Q glfw jemalloc nng libaec orc ocl-icd >/dev/null 2>&1; then
+    "${pacman_cmd[@]}" -S --needed --noconfirm --noprogressbar glfw jemalloc nng libaec orc ocl-icd
+fi
 
 if [[ ! -x "$prefix/bin/satdump" ]]; then
     work=$(mktemp -d)

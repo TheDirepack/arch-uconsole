@@ -2,7 +2,10 @@
 set -euo pipefail
 
 if [[ -x /usr/local/bin/mepo && -s /usr/local/share/applications/mepo.desktop ]]; then
-    update-desktop-database /usr/local/share/applications
+    if [[ ! -s /usr/local/share/applications/mimeinfo.cache ]] \
+        || [[ -n $(find /usr/local/share/applications -maxdepth 1 -name '*.desktop' -newer /usr/local/share/applications/mimeinfo.cache 2>/dev/null) ]]; then
+        update-desktop-database /usr/local/share/applications
+    fi
     /usr/local/bin/mepo -docmd > /dev/null
     exit 0
 fi
