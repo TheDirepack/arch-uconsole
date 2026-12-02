@@ -1,0 +1,58 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+source_dir=$1
+destination=$2
+build=$(mktemp -d /var/tmp/uconsole-sdr.XXXXXX)
+trap 'rm -rf -- "$build"' EXIT
+mkdir -p "$destination" "$build/packages"
+cp -a "$source_dir/pkgs/." "$build/"
+cp /etc/makepkg.conf "$build/makepkg.conf"
+cat >> "$build/makepkg.conf" <<'MAKEPKG'
+OPTIONS+=('!debug' '!lto')
+PKGEXT='.pkg.tar.zst'
+CFLAGS+=' -march=armv8-a'
+CXXFLAGS+=' -march=armv8-a'
+MAKEPKG
+chown -R nobody:nobody "$build"
+shopt -s nullglob
+
+pacman -S --needed --noconfirm --noprogressbar base-devel cmake intltool \
+    wxwidgets-gtk3 freeglut gnuplot glew fltk glfw libvolk libiio libad9361 rtaudio portaudio codec2 \
+    libinput libuv openssl-3 sdl2-compat ulfius
+recipes=()
+# Rebuild only when the current repository package still needs the CM4 fix.
+if objdump -d /usr/lib/libLimeSuite.so | grep -E '[[:blank:]](ldapr[bh]?|ldapur[[:alpha:]]*)[[:blank:]]' >/dev/null; then
+    recipes+=(limesuite)
+else
+    echo 'LimeSuite has no ARMv8.3 LDAPR or LDAPUR instructions.'
+fi
+rtl_plugins=(/usr/lib/SoapySDR/modules*/librtlsdrSupport.so)
+if (( ${#rtl_plugins[@]} != 1 )) || ! ldd "${rtl_plugins[0]}" | grep -E 'librtlsdr\.so\.[0-9]+ => /' >/dev/null; then
+    recipes+=(soapyrtlsdr)
+else
+    echo 'SoapyRTLSDR resolves the installed librtlsdr.'
+fi
+recipes+=(yaml-cpp08-compat direwolf gpredict meshtasticd-bin sdrpp-git)
+for recipe in "${recipes[@]}"; do
+    existing=("$destination/$recipe-"[0-9]*.pkg.tar.zst)
+    if (( ${#existing[@]} )); then
+        pacman -U --needed --noconfirm --noprogressbar "${existing[@]}"
+        continue
+    fi
+    (
+        cd "$build/$recipe"
+        runuser -u nobody -- env HOME="$build" PKGDEST="$build/packages" MAKEFLAGS=-j2 \
+            makepkg --config "$build/makepkg.conf" --clean --noconfirm
+    )
+    # Later recipes link against the already built LimeSuite and yaml-cpp.
+    packages=("$build/packages/"*.pkg.tar.zst)
+    pacman -U --noconfirm --noprogressbar "${packages[@]}"
+    cp "${packages[@]}" "$destination/"
+    rm -f -- "${packages[@]}"
+done
+
+read -ra gtk_flags <<< "$(pkg-config --cflags --libs gtk+-3.0)"
+gcc -O2 -shared -fPIC -o "$build/libglycin-warmup.so" "$source_dir/glycin-warmup.c" \
+    "${gtk_flags[@]}" -ldl
+cp "$build/libglycin-warmup.so" "$destination/"

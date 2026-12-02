@@ -1,0 +1,92 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+payload=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+case $1 in
+    core) profile=core ;;
+    plasma-bigscreen) profile=plasma ;;
+    niri-dux) profile=niri ;;
+    *) exit 2 ;;
+esac
+
+pacman_cmd=(pacman)
+if [[ -n ${UCONSOLE_PACMAN_CONF:-} ]]; then
+    pacman_cmd+=(--config "$UCONSOLE_PACMAN_CONF")
+fi
+
+if [[ $profile == core ]]; then
+    if [[ -s "$payload/stage/pacman-sync/core.db" ]]; then
+        operation=-Su
+    else
+        operation=-Syu
+    fi
+    mapfile -t packages < <(cat "$payload/"{common,sdr}-packages.txt)
+else
+    # Desktop images inherit the package databases and upgrades of the core.
+    operation=-S
+    mapfile -t packages < "$payload/$profile-packages.txt"
+fi
+"${pacman_cmd[@]}" "$operation" --needed --noconfirm --noprogressbar "${packages[@]}"
+# Restore stock command files if package metadata survived an incomplete install.
+if ! runuser -l alarm -c 'command -v ls && ls --version'; then
+    "${pacman_cmd[@]}" -S --noconfirm --noprogressbar coreutils
+    runuser -l alarm -c 'command -v ls && ls --version'
+fi
+
+if [[ -d "$payload/stage/rootfs" ]]; then
+    cp -a --no-preserve=ownership "$payload/stage/rootfs/." /
+fi
+
+if [[ $profile == core ]]; then
+    if [[ ! -x /usr/local/bin/mepo || ! -s /usr/local/share/applications/mepo.desktop ]]; then
+        "$payload/install-mepo"
+    fi
+    if [[ ! ( -L /etc/systemd/system/bluetooth.target.wants/bluetooth.service \
+           && -e /etc/systemd/system/bluetooth.target.wants/bluetooth.service \
+           && -L /etc/systemd/system/dbus-org.bluez.service \
+           && -e /etc/systemd/system/dbus-org.bluez.service \
+           && -L /etc/systemd/system/graphical.target.wants/power-profiles-daemon.service \
+           && -e /etc/systemd/system/graphical.target.wants/power-profiles-daemon.service ) ]]; then
+        systemctl --root=/ enable bluetooth.service power-profiles-daemon.service
+    fi
+elif [[ $profile == niri ]]; then
+    "$payload/install-dux-companions"
+    install -d -m755 -o alarm -g alarm /home/alarm/.config /home/alarm/.config/niri \
+        /home/alarm/.local /home/alarm/.local/share /home/alarm/.local/share/dbus-1 \
+        /home/alarm/.local/share/dbus-1/services
+    if [[ ! -s /home/alarm/.config/niri/config.kdl ]]; then
+        install -Dm644 -o alarm -g alarm "$payload/niri.kdl" /home/alarm/.config/niri/config.kdl
+    fi
+    if [[ ! -s /home/alarm/.config/mimeapps.list ]]; then
+        install -Dm644 -o alarm -g alarm "$payload/niri-mimeapps.list" /home/alarm/.config/mimeapps.list
+    fi
+    if [[ ! -s /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service ]]; then
+        install -Dm644 -o alarm -g alarm "$payload/org.freedesktop.secrets.service" \
+            /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service
+    fi
+    chown -R alarm:alarm /home/alarm/.config /home/alarm/.local
+    if [[ ! -s /etc/xdg/xdg-desktop-portal/niri-portals.conf ]]; then
+        install -d -m755 /etc/xdg/xdg-desktop-portal
+        cat > /etc/xdg/xdg-desktop-portal/niri-portals.conf <<'PORTALS'
+[preferred]
+default=gtk;
+org.freedesktop.impl.portal.Secret=gnome-keyring;
+PORTALS
+    fi
+    runuser -u alarm -- niri validate -c /home/alarm/.config/niri/config.kdl
+    runuser -u alarm -- dms version
+    if [[ ! ( -L /etc/systemd/user/niri.service.wants/dms.service \
+           && -e /etc/systemd/user/niri.service.wants/dms.service ) ]]; then
+        systemctl --global add-wants niri.service dms.service
+    fi
+    if [[ ! ( -L /etc/systemd/system/sockets.target.wants/cups.socket \
+           && -e /etc/systemd/system/sockets.target.wants/cups.socket ) ]]; then
+        systemctl --root=/ enable cups.socket
+    fi
+elif [[ $profile == plasma ]]; then
+    if [[ ! ( -L /etc/systemd/system/sockets.target.wants/cups.socket \
+           && -e /etc/systemd/system/sockets.target.wants/cups.socket ) ]]; then
+        systemctl --root=/ enable cups.socket
+    fi
+fi
+pacman -Q "${packages[@]}"

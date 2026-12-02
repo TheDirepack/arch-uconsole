@@ -1,37 +1,45 @@
 # AIO V2 and ARM SDR fixes
 
-## 1. Clock: two problems that keep it wrong
+Runtime issues discovered on Arch Linux ARM (CM4) with the AIO V2 board and SDR
+stack, and the fixes shipped in this repository.
 
-Setting the RTC once ([aio-v2.md](aio-v2.md#set-the-clock)) is necessary but not
-sufficient. Two separate faults kept the clock wrong. A wrong clock is what makes
-`pacman -Syu` fail with signature and TLS errors on first boot.
+> [!NOTE]
+> All seven sections below are already applied automatically in the CM4 Core,
+> Plasma Bigscreen, and Niri + Dux images built by this repository. Use the
+> manual instructions below only when configuring a manual install.
 
-### The RTC can lose the race at boot
+---
 
-The `pcf85063` driver can probe before the chip answers:
+## 1. Clock and time sync
+
+Setting the RTC once ([Set the clock](aio-v2.md#set-the-clock)) is necessary,
+but two separate issues can still leave the clock wrong at boot and break
+HTTPS/pacman signatures.
+
+### RTC probe race at boot
+
+The `pcf85063` driver can probe before the chip responds:
 
 ```
 rtc-pcf85063 1-0051: error -EREMOTEIO: RTC chip is not present
 rtc-pcf85063 1-0051: probe with driver rtc-pcf85063 failed with error -121
 ```
 
-When that happens there is no `/dev/rtc0`, and `hwclock` reports *cannot access the
-hardware clock*. A few seconds later `i2cdetect -y 1` shows the chip answering
-at `0x51`, and binding by hand works:
+When `/dev/rtc0` is missing, `i2cdetect -y 1` usually shows `0x51` responding a
+few seconds later and manual binding works:
 
 ```bash
 echo 1-0051 | sudo tee /sys/bus/i2c/drivers/rtc-pcf85063/bind
 ```
 
-On a chip that has never been set, the first successful bind logs `POR issue
-detected, sending a SW reset`. That is expected. A small oneshot service retries
-the bind when `/dev/rtc0` is missing, then sets the system clock from the RTC
-before `time-set.target`. It is an early-boot unit, so it needs
-`DefaultDependencies=no`. Without that, it creates an ordering cycle, and systemd
-quietly drops `systemd-timesyncd` from the boot to break it. If you see
-`Job systemd-timesyncd.service/start deleted to break ordering cycle`, this is
-the cause.
+On an uninitialized chip, the first bind logs `POR issue detected, sending a SW
+reset`, which is expected. [`config/aio-v2/aio-rtc-fix`](../config/aio-v2/aio-rtc-fix)
+retries the bind when `/dev/rtc0` is missing and runs `hwclock -s --rtc=/dev/rtc0`
+before `time-set.target`.
 
+Its unit ([`config/aio-v2/aio-rtc-fix.service`](../config/aio-v2/aio-rtc-fix.service))
+must keep `DefaultDependencies=no`; without it, an ordering cycle causes systemd
+to drop time sync from the boot transaction.
 
 ```bash
 sudo install -m755 config/aio-v2/aio-rtc-fix /usr/local/bin/
@@ -39,14 +47,15 @@ sudo install -m644 config/aio-v2/aio-rtc-fix.service /etc/systemd/system/
 sudo systemctl enable aio-rtc-fix
 ```
 
-### systemd-networkd stops NTP from ever running
+### systemd-networkd blocking NTP
 
-The base image enables **both** `systemd-networkd` (for Ethernet) and
-NetworkManager (Wi-Fi). `systemd-timesyncd` asks networkd whether the machine is
-online. networkd does not manage `wlan0`, so it answers `ONLINE_STATE=offline`
-and timesyncd never sends a packet (`timedatectl timesync-status` shows
-`Packet count: 0`). NetworkManager can handle everything, so turn networkd off,
-including its socket units, and reboot:
+Stock `wdkdot/uconsole-arch` enables both `systemd-networkd` (for Ethernet) and
+`NetworkManager` (Wi-Fi). Because `systemd-timesyncd` queries `systemd-networkd`
+for online state and `networkd` does not manage `wlan0`, it reports
+`ONLINE_STATE=offline` and never sends an NTP packet.
+
+Disable `systemd-networkd` and its sockets (and on CM4 images, `chrony` replaces
+`systemd-timesyncd` altogether):
 
 ```bash
 sudo systemctl disable --now systemd-networkd.service systemd-networkd.socket \
@@ -57,44 +66,75 @@ sudo reboot
 
 ---
 
-## 2. GPIO without root
+## 2. GPIO access without root
 
-Without root, `aiov2_ctl` reports every rail as `OFF`, even when one is on. That
-makes the boot-rails service look broken when it is not. Create a `gpio` group
-and give it the devices:
+Without GPIO device permissions, `aiov2_ctl --status` cannot read pin state and
+reports every rail as `OFF`. Create a `gpio` group and install
+[`config/aio-v2/60-gpio.rules`](../config/aio-v2/60-gpio.rules):
 
 ```bash
 sudo groupadd -r gpio
-sudo usermod -aG gpio $USER
+sudo usermod -aG gpio "$USER"
 sudo install -m644 config/aio-v2/60-gpio.rules /etc/udev/rules.d/
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-After logging in again, `aiov2_ctl` shows the real state and
-`aiov2_ctl SDR on` works without sudo. The launch helpers below also depend on this.
+After logging back in, `aiov2_ctl` and [`aio-run`](../scripts/sdr/aio-run) work
+without `sudo`.
 
 ---
 
-## 3. Broken aarch64 packages, and how to find them
+## 3. Bluetooth address and headset (SCO) audio
 
-An app that installs is not necessarily an app that runs. On the CM4, these
-needed fixing.
+The CM4 BCM4345 controller can boot with the placeholder address
+`AA:AA:AA:AA:AA:AA` and route SCO call/headset audio to its PCM pins instead of
+HCI (producing silent HFP audio). [`config/aio-v2/bt-set-address`](../config/aio-v2/bt-set-address)
+derives a unique MAC from `wlan0` only when no real address is present, and
+[`config/aio-v2/bt-sco-hci`](../config/aio-v2/bt-sco-hci) routes SCO over HCI.
+Unblock Bluetooth first if `rfkill` reports a soft block.
 
-### LimeSuite crashes every SoapySDR app (SIGILL)
-
-The Arch Linux ARM `limesuite` package (23.11.0-9) contains `ldapr`, an
-**ARMv8.3** instruction. The CM4's Cortex-A72 is ARMv8.0 (`/proc/cpuinfo`
-features: `fp asimd evtstrm crc32 cpuid`). SoapySDR loads every installed module
-when it looks for devices, LimeSuite's included. So Gqrx, SigDigger, GNU Radio,
-dump1090_rs and SDR++ all die with an illegal instruction the moment they open a
-device, even with no LimeSDR attached:
-
-```
-Signal: 4 (ILL)
-#0 libLimeSuite.so.23.11-1 + 0x8bd14      ldapr x0, [x19]
+```bash
+sudo install -m755 config/aio-v2/bt-set-address config/aio-v2/bt-sco-hci /usr/local/bin/
+sudo install -m644 config/aio-v2/bt-set-address.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now bt-set-address.service
 ```
 
-To scan for this class of problem:
+---
+
+## 4. Speaker amplifier and ALSA gain
+
+The internal speaker amplifier is gated by **GPIO11**, which stock `config.txt`
+leaves commented out. Audio enters PipeWire (`bcm2835` via `audremap` on
+GPIO12/13) with no audible output until GPIO11 is raised (`GPIO10` is headphone
+detect):
+
+```bash
+sudo pinctrl set 11 op dh                                                # enable now
+sudo sed -i 's/^# gpio=11=op,dh$/gpio=11=op,dh/' /boot/config.txt       # enable at boot
+```
+
+Also raise the ALSA card 0 `PCM` control (which defaults near `-20 dB`) to
+`0 dB`:
+
+```bash
+amixer -c 0 sset PCM 0dB && sudo alsactl store
+```
+
+---
+
+## 5. Broken or tricky aarch64 packages
+
+### LimeSuite SIGILL on Cortex-A72
+
+Arch Linux ARM's `limesuite` package (`23.11.0-9`) contained `ldapr` (an
+**ARMv8.3** instruction), while the CM4 Cortex-A72 is ARMv8.0. Because SoapySDR
+loads all installed modules on device probe, Gqrx, SigDigger, GNU Radio,
+`dump1090_rs`, and SDR++ all crashed with `SIGILL` even without a LimeSDR
+attached.
+
+Scan binaries for non-v8.0 `ldapr*` instructions (ignore `-moutline-atomics`
+LSE helpers such as `cas`/`ldadd`/`swp` which runtime-dispatch):
 
 ```bash
 for f in $(pacman -Qlq limesuite soapysdr gqrx sdrpp-git | grep -E '(/bin/|\.so)'); do
@@ -103,47 +143,37 @@ for f in $(pacman -Qlq limesuite soapysdr gqrx sdrpp-git | grep -E '(/bin/|\.so)
 done
 ```
 
-Look only for `ldapr*`. The LSE atomics (`cas`, `ldadd`, `swp`...) also appear
-throughout normal GCC output, but only inside `-moutline-atomics` helpers that
-check the CPU at runtime, so they are harmless. In the whole SDR stack, only
-LimeSuite was affected.
-
-The fix is to rebuild LimeSuite on the device with the normal `-march=armv8-a`.
-[`scripts/sdr/pkgs/limesuite`](../scripts/sdr/pkgs/limesuite/PKGBUILD) is Arch's
-recipe with the GUI, the Octave plugin, the docs and LimeQuickTest turned off,
-which keeps the build short:
+[`scripts/sdr/pkgs/limesuite/PKGBUILD`](../scripts/sdr/pkgs/limesuite/PKGBUILD)
+rebuilds LimeSuite for `-march=armv8-a` with the GUI, Octave plugin, docs, and
+LimeQuickTest disabled:
 
 ```bash
 cd scripts/sdr/pkgs/limesuite && makepkg -si
-LimeUtil --find        # must not crash
+LimeUtil --find
 ```
 
-### SoapySDR cannot see the RTL-SDR
+(In the image builder, [`scripts/images/build-sdr-packages`](../scripts/images/build-sdr-packages)
+automatically inspects `/usr/lib/libLimeSuite.so` and rebuilds if `ldapr*`
+instructions return in upstream ALARM.)
 
-The ALARM `soapyrtlsdr` module was linked against `librtlsdr.so.2`. The current
-`rtl-sdr` (2.0.3) ships with SONAME `librtlsdr.so.0`, so the module fails to load
-and every SoapySDR client reports *no match*. Rebuild it
-([`scripts/sdr/pkgs/soapyrtlsdr`](../scripts/sdr/pkgs/soapyrtlsdr/PKGBUILD); it
-needs `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`):
+### SoapyRTLSDR SONAME mismatch
+
+When ALARM's `soapyrtlsdr` links against an older `librtlsdr.so.2` while
+`rtl-sdr` ships `librtlsdr.so.0`, SoapySDR silently fails to enumerate RTL-SDR
+devices. Rebuild with [`scripts/sdr/pkgs/soapyrtlsdr/PKGBUILD`](../scripts/sdr/pkgs/soapyrtlsdr/PKGBUILD):
 
 ```bash
 cd scripts/sdr/pkgs/soapyrtlsdr && makepkg -si
-SoapySDRUtil --find=driver=rtlsdr     # with the SDR rail on
+aiov2_ctl SDR on && SoapySDRUtil --find=driver=rtlsdr
 ```
 
-### Viking hangs before its window appears
+### Viking startup deadlock with glycin
 
-Viking 1.11 loads a pixbuf inside a GObject `class_init`. With gdk-pixbuf 2.44,
-every decode goes through glycin, and glycin's worker threads need GLib's
-type-init lock, which the main thread is holding. The result is a deadlock
-(`gly_loader_load` ← `gdk_pixbuf_new_from_resource` ← `g_type_class_get`). This
-is not glycin's bwrap sandbox, which works fine here, and
-`GLYCIN_DISABLE_SANDBOX` does not help.
-
-[`scripts/sdr/glycin-warmup.c`](../scripts/sdr/glycin-warmup.c) is a small
-`LD_PRELOAD` shim. It wraps `gtk_init*()` and decodes one 1×1 PNG straight after
-it, so glycin finishes its own setup before the app's `class_init` runs. It cannot
-do this from a constructor, because the dynamic loader's lock is held there.
+Viking 1.11 decodes a pixbuf inside `class_init`; with `gdk-pixbuf` 2.44+,
+glycin's worker threads wait on GLib's type-init lock while the main thread holds
+it, causing a hang before any window appears. [`scripts/sdr/glycin-warmup.c`](../scripts/sdr/glycin-warmup.c)
+wraps `gtk_init*()` via `LD_PRELOAD` and decodes a 1x1 PNG immediately after
+GTK initializes:
 
 ```bash
 gcc -O2 -shared -fPIC -o libglycin-warmup.so scripts/sdr/glycin-warmup.c \
@@ -153,110 +183,97 @@ printf '#!/bin/sh\nexec env LD_PRELOAD=/usr/local/lib/libglycin-warmup.so /usr/b
   | sudo install -m755 /dev/stdin /usr/local/bin/viking
 ```
 
-### No sound from the speaker
+### SDR++ PipeWire ALSA deadlock and CM4 defaults
 
-The uConsole's speaker amplifier is enabled by **GPIO11**, and the base image
-ships with that line commented out in `/boot/config.txt`. Audio plays happily into
-PipeWire (bcm2835 analog, routed to GPIO 12/13 by `audremap`), but nothing comes
-out. GPIO10 is the headphone-detect input.
+SDR++'s upstream default `audio_sink` (RtAudio over ALSA) can deadlock at
+startup on PipeWire's ALSA plugin (`snd_pcm_drain` on an unstarted stream).
+Both [`scripts/sdr/pkgs/sdrpp-git/PKGBUILD`](../scripts/sdr/pkgs/sdrpp-git/PKGBUILD)
+and `host-build-packages` patch `core.cpp` directly to default to
+`new_portaudio_sink` and `fftSize = 8192`.
 
-```bash
-sudo pinctrl set 11 op dh                                     # now
-sudo sed -i 's/^# gpio=11=op,dh$/gpio=11=op,dh/' /boot/config.txt   # every boot
-```
-
-The ALSA `PCM` control on card 0 also defaults to about −20 dB under PipeWire's
-own volume. Set it to 0 dB and save it with `amixer -c 0 sset PCM 0dB` and
-`sudo alsactl store`.
-
-### SDR++ hangs on its splash screen ("Application Not Responding")
-
-SDR++'s default audio sink (`audio_sink`, RtAudio over ALSA) deadlocks at start-up
-on PipeWire's ALSA plugin. It calls `AudioSink::doStop()` → `snd_pcm_drain` on a
-stream that never started, and never returns. Switch the radio stream to the
-PortAudio sink ("New Audio") and disable the RtAudio one. While you are in
-`~/.config/sdrpp/`, also make it CM4-sized:
+If you already have an existing `~/.config/sdrpp/`, apply CM4-friendly defaults
+there too:
 
 | File | Setting |
-|---|---|
-| `config.json` | `moduleInstances."Audio Sink".enabled = false`; add `"New Audio Sink": {"enabled": true, "module": "new_portaudio_sink"}`; `streams.Radio.sink = "New Audio"` |
-| `config.json` | `fftSize` 65536 → 8192; `source = "RTL-SDR"`; disable source modules for hardware you do not have (about 20 of them), which cuts start-up time |
-| `rtl_sdr_config.json` | `sampleRate` 1024000, fixed `gain` |
-| `radio_config.json` | `selectedDemodId` 1 (WFM), `WFM.deempMode` `75us` in the Americas (the default `50us` is Europe) |
+| --- | --- |
+| `config.json` | `moduleInstances."Audio Sink".enabled = false`; enable `"New Audio Sink": {"enabled": true, "module": "new_portaudio_sink"}`; `streams.Radio.sink = "New Audio"` |
+| `config.json` | `fftSize`: `65536` -> `8192`; `source = "RTL-SDR"`; disable unused source modules (~20) to speed up startup |
+| `rtl_sdr_config.json` | `sampleRate`: `1024000`, fixed `gain` |
+| `radio_config.json` | `selectedDemodId`: `1` (WFM), `WFM.deempMode`: `75us` in the Americas (`50us` in Europe) |
 
-Two copies of SDR++ wait on each other's config lock (`ConfigManager locked,
-waiting...`) and fight over the radio. To avoid duplicate launches, use
-[`sdr-launch`](../scripts/sdr/sdr-launch), which checks for a running copy and focuses it when its window is available. Launch with `--autostart` to start receiving
-without pressing play.
+Launching a second instance of SDR++ blocks on `ConfigManager locked` and
+fights over the dongle. Use [`sdr-launch`](../scripts/sdr/sdr-launch) (`--autostart`
+optional) to enforce single-instance startup.
 
-### Smaller ones
+### Smaller fixes
 
 | Symptom | Fix |
-|---|---|
+| --- | --- |
 | PyGPSClient: `ImportError: libtk8.6.so` | `sudo pacman -S tk` |
-| `modeslive` gone (pyModeS 3 removed it) | `pipx install "pyModeS<3"` |
-| direwolf exits: *could not open direwolf.conf* | a receive-only config with `ADEVICE stdin null` |
-| `hamlibtcl` links a missing `libtcl8.6.so` | harmless unless you use Hamlib from Tcl |
+| `modeslive` missing (`pyModeS` 3 removed it) | `pipx install "pyModeS<3"` |
+| `direwolf` exits: *could not open direwolf.conf* | Provide a receive-only `direwolf.conf` with `ADEVICE stdin null` |
+| `hamlibtcl` links missing `libtcl8.6.so` | Harmless unless using Hamlib from Tcl |
 
 ---
 
-## 4. SDR apps that do build on aarch64
+## 6. SDR package recipes in this repository
 
 | App | Source | Notes |
-|---|---|---|
-| gqrx, GNU Radio + gnuradio-osmosdr, URH, inspectrum, SigDigger, rtl_433, multimon-ng, hamlib, kismet, wireshark-qt, viking, gpsd | ALARM repos | `pacman -S` (then section 3) |
-| `dump1090_rs` | ALARM repos | ADS-B decoder/server, no display; `sdr-tool adsb` adds one |
-| gpredict | AUR `gpredict` | Builds as-is. Drop the `hamradio-menus` dependency |
-| direwolf | AUR `direwolf` | Builds as-is |
-| CHIRP | AUR `chirp-next` | `arch=any`. Build AUR `python-yattag` first |
-| **SDR++** | [`scripts/sdr/pkgs/sdrpp-git`](../scripts/sdr/pkgs/sdrpp-git/PKGBUILD) | See below |
-| meshtasticd | [`scripts/sdr/pkgs/meshtasticd-bin`](../scripts/sdr/pkgs/meshtasticd-bin/PKGBUILD) | Use the matching yaml-cpp compatibility package in this tree |
-| SDRangel | none | ALARM build needs `log4cpp` and `qt5-websockets`, which are not packaged. Gqrx and SDR++ cover the role |
+| --- | --- | --- |
+| `gqrx`, `gnuradio` + `gnuradio-osmosdr`, `urh`, `inspectrum`, `sigdigger`, `rtl_433`, `multimon-ng`, `dump1090_rs`, `hamlib`, `kismet`, `wireshark-qt`, `viking`, `gpsd` | ALARM repos | Install via `pacman` (then apply section 5 where needed) |
+| `direwolf` | [`scripts/sdr/pkgs/direwolf`](../scripts/sdr/pkgs/direwolf/PKGBUILD) | Version `1.8.1`; includes systemd units and `icon-fix.patch` |
+| `gpredict` | [`scripts/sdr/pkgs/gpredict`](../scripts/sdr/pkgs/gpredict/PKGBUILD) | Version `2.6`; drops `hamradio-menus` dependency |
+| `limesuite` | [`scripts/sdr/pkgs/limesuite`](../scripts/sdr/pkgs/limesuite/PKGBUILD) | Rebuilt for `-march=armv8-a` without `ldapr*` |
+| `soapyrtlsdr` | [`scripts/sdr/pkgs/soapyrtlsdr`](../scripts/sdr/pkgs/soapyrtlsdr/PKGBUILD) | Rebuilt against current `rtl-sdr` SONAME |
+| `sdrpp-git` | [`scripts/sdr/pkgs/sdrpp-git`](../scripts/sdr/pkgs/sdrpp-git/PKGBUILD) | Pinned commit for aarch64; PortAudio default, `fftSize = 8192`, excludes unavailable `AIRSPYHF`/`SDRPLAY`/`DISCORD_PRESENCE`/`WEATHER_SAT_DECODER` |
+| `meshtasticd-bin` | [`scripts/sdr/pkgs/meshtasticd-bin`](../scripts/sdr/pkgs/meshtasticd-bin/PKGBUILD) | Repackages upstream Debian 13 ARM64 `.deb` with `sysusers.d`/`tmpfiles.d` |
+| `yaml-cpp08-compat` | [`scripts/sdr/pkgs/yaml-cpp08-compat`](../scripts/sdr/pkgs/yaml-cpp08-compat/PKGBUILD) | Versioned `libyaml-cpp.so.0.8` runtime library required by `meshtasticd-bin` |
 
-### SDR++
-
-The AUR `sdrpp-git` recipe only *declares* `x86_64`. The PKGBUILD here sets
-`arch=(aarch64)`, pins a known-good commit, and disables modules whose
-libraries have no ARM package (`AIRSPYHF`, `SDRPLAY`, `DISCORD_PRESENCE`).
-Do **not** enable `OPT_BUILD_WEATHER_SAT_DECODER`: it fails with
-`dsp/pll.h: No such file or directory`.
+### Building SDR++ manually on the uConsole
 
 ```bash
 cd scripts/sdr/pkgs/sdrpp-git && MAKEFLAGS=-j3 makepkg -si
 ```
 
-Use `-j3` on a 4 GB CM4 so the desktop stays usable. The build takes about half
-an hour.
+Use `-j3` on a 4 GB CM4 so the system stays responsive (takes roughly 30
+minutes on-device, or seconds/minutes when cross-compiled on a host via
+[`scripts/images/host-build-packages`](../scripts/images/host-build-packages)).
 
 ### CHIRP
 
+Installed into `/opt/uconsole-sdr/python` on the CM4 images. For manual
+installation from source or AUR:
+
 ```bash
 for p in python-yattag chirp-next; do
-  curl -fsSL https://aur.archlinux.org/cgit/aur.git/snapshot/$p.tar.gz | tar xz
-  (cd $p && makepkg -si)
+  curl -fsSL "https://aur.archlinux.org/cgit/aur.git/snapshot/$p.tar.gz" | tar xz
+  (cd "$p" && makepkg -si)
 done
 ```
 
+### SatDump on ARM
+
+[`scripts/images/install-satdump`](../scripts/images/install-satdump) installs
+the upstream SatDump `1.2.2` ARM64 `.deb` together with compatible Debian
+runtime libraries (`libvolk2.5`, `libhdf5-103-1`, `libhdf5-hl-100`,
+`libairspyhf1`) into `/opt/uconsole-satdump` and creates wrappers in
+`/usr/local/bin/{satdump,satdump-ui,satdump_sdr_server}` (omitting the legacy
+LimeSDR and USRP plugins; LimeSDR works through SoapySDR and UHD via GNU Radio).
+
+If building SatDump `1.2.2` from source instead, apply the AUR `satdump.patch`
+and pass `CPATH=/usr/include/lua5.4` so `sol2` does not pick up Lua 5.5
+headers, then add `/usr/local/lib` and `/usr/local/lib/satdump/plugins` to
+`ldconfig` and verify with `satdump sdr_probe`.
+
 ---
 
-## Bluetooth address and headset audio
+## 7. Automatic rail power and single-instance launchers
 
-The CM4 can start with a placeholder Bluetooth address and fail to route
-headset audio. The service below sets an address only when the controller has
-no usable one and applies the SCO audio setting. Unblock Bluetooth first if
-`rfkill` shows a soft block.
-
-```bash
-sudo install -m755 config/aio-v2/bt-set-address config/aio-v2/bt-sco-hci /usr/local/bin/
-sudo install -m644 config/aio-v2/bt-set-address.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now bt-set-address.service
-```
-
-## SDR launch and power recovery
-
-Install the launch helpers after setting up GPIO access. The reaper timer
-turns off a rail left on by a crashed launcher once no live holder remains.
+[`scripts/sdr/aio-run`](../scripts/sdr/aio-run) reference-counts AIO V2 rails
+per user session (preserving rails that were already on) and powers them down on
+exit; [`scripts/sdr/sdr-launch`](../scripts/sdr/sdr-launch) prevents duplicate
+launches before invoking `aio-run`. `aio-reap.timer` cleans up orphaned rails if
+an app is killed abruptly.
 
 ```bash
 sudo install -m755 scripts/sdr/aio-run scripts/sdr/sdr-launch /usr/local/bin/
@@ -266,11 +283,3 @@ systemctl --user daemon-reload
 systemctl --user enable --now aio-reap.timer
 sdr-launch sdrpp SDR -- sdrpp --autostart
 ```
-
-## SatDump on ARM
-
-When building SatDump 1.2.2, apply the AUR `satdump.patch` and build with
-`CPATH=/usr/include/lua5.4`. Otherwise sol2 can pick up Lua 5.5 headers and
-fail on `LUA_ERRGCMM` or `lua_newstate`. When installing under `/usr/local`,
-add `/usr/local/lib` and `/usr/local/lib/satdump/plugins` to the loader's
-configuration and run `ldconfig`. Check with `satdump sdr_probe`.

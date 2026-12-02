@@ -1,0 +1,8 @@
+output "DSI-1" {
+    scale 1
+    transform "270"
+}
+
+hotkey-overlay {
+    skip-at-startup
+}

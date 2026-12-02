@@ -1,0 +1,580 @@
+#!/usr/bin/env bash
+# Prefetch aarch64 pacman repositories, package closure, pacman configs/hooks,
+# and host-staged systemd enablement symlinks for an image profile.
+set -euo pipefail
+
+if [[ $# -ne 4 ]]; then
+    printf 'usage: %s REPO_DIR BUILD_DIR PROFILE STAGE_DIR\n' "$0" >&2
+    exit 2
+fi
+
+case $3 in
+    base|core|plasma-bigscreen|niri-dux) ;;
+    *)
+        printf 'Unknown image profile: %s (expected base|core|plasma-bigscreen|niri-dux)\n' "$3" >&2
+        exit 2
+        ;;
+esac
+
+mkdir -p "$2" "$4"
+repo=$(realpath "$1")
+build=$(realpath "$2")
+profile=$3
+stage_dir=$(realpath "$4")
+
+for cmd in curl python3 bsdtar systemctl; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        printf 'Missing host prerequisite: %s\n' "$cmd" >&2
+        exit 1
+    fi
+done
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+pkg_cache="$build/downloads/pacman-pkg"
+sync_cache="$build/downloads/pacman-sync"
+sysroot_pkgs="$build/downloads/sysroot-pkgs"
+
+mkdir -p "$pkg_cache" "$sync_cache" "$stage_dir/pacman-sync" "$stage_dir/pacman-pkg" "$stage_dir/rootfs"
+
+# Seed unified host package cache from sysroot-pkgs once via hardlinks without touching sysroot-pkgs.
+if [[ -d $sysroot_pkgs ]]; then
+    shopt -s nullglob
+    for src in "$sysroot_pkgs"/*.pkg.tar.*; do
+        [[ -f $src ]] || continue
+        base=${src##*/}
+        [[ $base == *.part* ]] && continue
+        if [[ ! -e "$pkg_cache/$base" ]]; then
+            ln "$src" "$pkg_cache/$base" 2>/dev/null || true
+        fi
+    done
+    shopt -u nullglob
+fi
+
+sync_db() {
+    local repo_name=$1
+    local dest="$sync_cache/$repo_name.db"
+    shift
+    local urls=("$@")
+
+    if [[ -s $dest && ${UCONSOLE_FORCE_SYNC:-0} != 1 ]] && [[ -z $(find "$dest" -mmin +1440 2>/dev/null) ]]; then
+        return 0
+    fi
+
+    local url tmp ok=0
+    for url in "${urls[@]}"; do
+        tmp="$dest.part.$$.$RANDOM"
+        if curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 "$url" -o "$tmp" \
+            && bsdtar -tf "$tmp" >/dev/null 2>&1; then
+            mv -f "$tmp" "$dest"
+            ok=1
+            break
+        fi
+        rm -f -- "$tmp"
+    done
+
+    if (( ! ok )); then
+        printf 'Failed to sync pacman database: %s\n' "$repo_name" >&2
+        exit 1
+    fi
+}
+
+for r in core extra alarm aur; do
+    sync_db "$r" \
+        "https://mirrors.dotsrc.org/archlinuxarm/aarch64/$r/$r.db" \
+        "https://mirrors.nju.edu.cn/archlinuxarm/aarch64/$r/$r.db"
+done
+sync_db uconsole-arch \
+    "https://repo.wdk.kr/uconsole-arch/aarch64/uconsole-arch.db"
+
+for r in core extra alarm aur uconsole-arch; do
+    install -Dm644 "$sync_cache/$r.db" "$stage_dir/pacman-sync/$r.db"
+done
+
+python3 - "$repo" "$sync_cache" "$pkg_cache" "$stage_dir/pacman-pkg" "$profile" "$work/unit-pkgs.tsv" <<'PY'
+import concurrent.futures
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+
+repo_dir, sync_cache, pkg_cache, stage_pkg_dir, profile, unit_tsv_path = sys.argv[1:7]
+
+ALARM_REPOS = ('core', 'extra', 'alarm', 'aur')
+ALL_REPOS = ALARM_REPOS + ('uconsole-arch',)
+ALARM_MIRRORS = (
+    'https://mirrors.dotsrc.org/archlinuxarm/aarch64',
+    'https://mirrors.nju.edu.cn/archlinuxarm/aarch64',
+)
+UCONSOLE_MIRROR = 'https://repo.wdk.kr/uconsole-arch/aarch64'
+
+
+def parse_sections(text):
+    sections = {}
+    cur = None
+    for line in text.splitlines():
+        if line.startswith('%') and line.endswith('%'):
+            cur = line[1:-1]
+            sections[cur] = []
+        elif cur and line != '':
+            sections[cur].append(line)
+    return sections
+
+
+def strip_opt_and_ver(entry):
+    return re.split(r'[<>=]', entry.split(':', 1)[0].strip())[0]
+
+
+dbs = {}
+groups = {}
+replaces = {}
+exact_provides = {}
+provides = {}
+
+for repo_name in ALL_REPOS:
+    db_path = os.path.join(sync_cache, f'{repo_name}.db')
+    with tarfile.open(db_path, 'r:*') as tf:
+        temp = {}
+        for m in tf.getmembers():
+            if not m.isfile() or '/' not in m.name:
+                continue
+            pkgdir, fname = m.name.split('/', 1)
+            if fname in ('desc', 'depends'):
+                data = tf.extractfile(m).read().decode('utf-8', 'replace')
+                temp.setdefault(pkgdir, {}).update(parse_sections(data))
+        for s in temp.values():
+            if 'NAME' not in s or 'FILENAME' not in s:
+                continue
+            name = s['NAME'][0]
+            if name in dbs:
+                continue
+            raw_deps = [x.split(':', 1)[0].strip() for x in s.get('DEPENDS', [])]
+            raw_provs = [x.split(':', 1)[0].strip() for x in s.get('PROVIDES', [])]
+            raw_repls = [x.split(':', 1)[0].strip() for x in s.get('REPLACES', [])]
+            dbs[name] = {
+                'repo': repo_name,
+                'version': s.get('VERSION', [''])[0],
+                'filename': s['FILENAME'][0],
+                'sha256': s.get('SHA256SUM', [''])[0],
+                'pgpsig': s.get('PGPSIG', [''])[0],
+                'raw_depends': raw_deps,
+                'depends': [strip_opt_and_ver(x) for x in raw_deps],
+                'raw_provides': raw_provs,
+                'provides': [strip_opt_and_ver(x) for x in raw_provs],
+                'groups': s.get('GROUPS', []),
+                'replaces': [strip_opt_and_ver(x) for x in raw_repls],
+            }
+            provides.setdefault(name, []).append(name)
+            for rp in raw_provs:
+                exact_provides.setdefault(rp, []).append(name)
+                provides.setdefault(strip_opt_and_ver(rp), []).append(name)
+            for g in dbs[name]['groups']:
+                groups.setdefault(g, []).append(name)
+            for r in dbs[name]['replaces']:
+                replaces.setdefault(r, []).append(name)
+
+
+def read_pkg_list(path):
+    items = []
+    with open(path, 'r', encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith('#'):
+                items.append(line)
+    return items
+
+
+preferred = {
+    'jack': 'pipewire-jack',
+    'sdl2': 'sdl2-compat',
+    'qt6-multimedia-backend': 'qt6-multimedia-ffmpeg',
+    'cron': 'cronie',
+    'ttf-font': 'noto-fonts',
+    'dbus-units': 'dbus-broker-units',
+    'awk': 'gawk',
+    'sh': 'bash',
+    'iptables': 'iptables',
+    'ffmpeg': 'ffmpeg',
+    'phonon-qt6-backend': 'phonon-qt6-vlc',
+    'libgl': 'libglvnd',
+    'opengl-driver': 'mesa',
+    'vulkan-driver': 'vulkan-broadcom',
+}
+
+roots_by_profile = {
+    'base': [
+        'archlinuxarm-keyring',
+        'linux-uconsole-cm4-git',
+        'linux-firmware',
+        'pipewire',
+        'pipewire-pulse',
+        'wireplumber',
+        'zram-generator',
+        'keyd',
+        'sudo',
+    ],
+    'core': (
+        read_pkg_list(os.path.join(repo_dir, 'scripts/images/common-packages.txt'))
+        + read_pkg_list(os.path.join(repo_dir, 'scripts/images/sdr-packages.txt'))
+    ),
+    'plasma-bigscreen': read_pkg_list(os.path.join(repo_dir, 'scripts/images/plasma-packages.txt')),
+    'niri-dux': read_pkg_list(os.path.join(repo_dir, 'scripts/images/niri-packages.txt')),
+}
+
+
+def resolve(roots, pre_seen=()):
+    seen = set()
+    seen_exact = set()
+    seen_base = set()
+    concrete_q = []
+    virtual_q = []
+
+    def mark_pkg(pkg, enqueue_deps=True):
+        if pkg in seen or pkg not in dbs:
+            return
+        seen.add(pkg)
+        seen_base.add(pkg)
+        for rp in dbs[pkg]['raw_provides']:
+            seen_exact.add(rp)
+            seen_base.add(strip_opt_and_ver(rp))
+        if enqueue_deps:
+            for raw_dep in dbs[pkg]['raw_depends']:
+                base_dep = strip_opt_and_ver(raw_dep)
+                if base_dep in preferred and preferred[base_dep] in dbs:
+                    pref_pkg = preferred[base_dep]
+                    if pref_pkg not in seen:
+                        concrete_q.append(pref_pkg)
+                elif '=' in raw_dep and raw_dep in exact_provides:
+                    virtual_q.append((raw_dep, base_dep))
+                elif base_dep in dbs:
+                    if base_dep not in seen_base:
+                        concrete_q.append(base_dep)
+                else:
+                    virtual_q.append((raw_dep, base_dep))
+
+    for p in pre_seen:
+        mark_pkg(p, enqueue_deps=False)
+
+    for req in roots:
+        clean_req = req.split(':', 1)[0].strip()
+        base_req = strip_opt_and_ver(clean_req)
+        if base_req in dbs:
+            concrete_q.append(base_req)
+        elif base_req in groups:
+            concrete_q.extend(groups[base_req])
+        else:
+            virtual_q.append((clean_req, base_req))
+
+    while concrete_q or virtual_q:
+        while concrete_q:
+            req = concrete_q.pop(0)
+            if req in seen or req in seen_base:
+                continue
+            if req in dbs:
+                mark_pkg(req)
+            elif req in groups:
+                for gp in groups[req]:
+                    if gp not in seen:
+                        concrete_q.append(gp)
+        if virtual_q:
+            raw_req, base_req = virtual_q.pop(0)
+            if '=' in raw_req and raw_req in exact_provides:
+                if raw_req in seen_exact:
+                    continue
+                cands = exact_provides[raw_req]
+            else:
+                if base_req in seen_base:
+                    continue
+                if base_req in preferred and preferred[base_req] in dbs:
+                    mark_pkg(preferred[base_req])
+                    continue
+                cands = provides.get(base_req) or replaces.get(base_req)
+            if not cands:
+                continue
+            if any(c in seen for c in cands):
+                continue
+            if base_req in preferred and preferred[base_req] in cands:
+                chosen = preferred[base_req]
+            else:
+                scands = sorted(set(cands))
+                chosen = next((c for c in scands if c in preferred.values()), scands[0])
+            mark_pkg(chosen)
+
+    return seen
+
+
+base_closure = resolve(roots_by_profile['base'])
+base_core_closure = resolve(roots_by_profile['core'], pre_seen=base_closure)
+
+if profile == 'base':
+    stage_pkgs = base_closure
+elif profile == 'core':
+    stage_pkgs = resolve(roots_by_profile['core'])
+else:
+    stage_pkgs = resolve(roots_by_profile[profile], pre_seen=base_core_closure) - base_core_closure
+
+unit_pkgs_by_profile = {
+    'base': ['systemd', 'keyd', 'networkmanager'],
+    'core': ['systemd', 'chrony', 'gpsd', 'bluez', 'power-profiles-daemon'],
+    'niri-dux': ['systemd', 'greetd', 'cups', 'niri', 'dux-shell'],
+    'plasma-bigscreen': ['systemd', 'plasma-login-manager', 'cups'],
+}
+
+unit_pkgs = unit_pkgs_by_profile[profile]
+download_pkgs = set(stage_pkgs) | set(unit_pkgs)
+if profile == 'core':
+    download_pkgs.add('viking')
+
+missing_pkgs = [p for p in sorted(download_pkgs) if p not in dbs]
+if missing_pkgs:
+    raise RuntimeError(f"Missing packages in repo DBs: {', '.join(missing_pkgs)}")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def curl_download(url, dest, max_time=300, retries=3):
+    tmp = f"{dest}.part.{os.getpid()}.{threading.get_ident()}"
+    try:
+        subprocess.run(
+            [
+                'curl', '-fsSL',
+                '--retry', str(retries),
+                '--retry-delay', '2',
+                '--connect-timeout', '15',
+                '--max-time', str(max_time),
+                url, '-o', tmp,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        return tmp
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def pkg_urls(info):
+    repo_name = info['repo']
+    fn = info['filename']
+    if repo_name == 'uconsole-arch':
+        return [f"{UCONSOLE_MIRROR}/{fn}"]
+    return [f"{m}/{repo_name}/{fn}" for m in ALARM_MIRRORS]
+
+
+def ensure_package(pkg_name):
+    info = dbs[pkg_name]
+    dest = os.path.join(pkg_cache, info['filename'])
+    expected_sha = info['sha256']
+    downloaded = False
+
+    valid = False
+    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+        if not expected_sha or sha256_file(dest) == expected_sha:
+            valid = True
+
+    urls = pkg_urls(info)
+    if not valid:
+        last_err = None
+        for url in urls:
+            tmp = None
+            try:
+                tmp = curl_download(url, dest, max_time=300, retries=3)
+                if expected_sha and sha256_file(tmp) != expected_sha:
+                    raise RuntimeError(f"SHA256 mismatch for {pkg_name} from {url}")
+                os.replace(tmp, dest)
+                tmp = None
+                downloaded = True
+                valid = True
+                break
+            except Exception as exc:
+                last_err = exc
+                if tmp and os.path.exists(tmp):
+                    os.unlink(tmp)
+        if not valid:
+            raise RuntimeError(f"Failed to download {pkg_name}: {last_err}")
+
+    sig_dest = dest + '.sig'
+    if not (os.path.isfile(sig_dest) and os.path.getsize(sig_dest) > 0):
+        if info['repo'] != 'uconsole-arch' or info['pgpsig']:
+            for url in urls:
+                sig_tmp = None
+                try:
+                    sig_tmp = curl_download(url + '.sig', sig_dest, max_time=60, retries=2)
+                    os.replace(sig_tmp, sig_dest)
+                    sig_tmp = None
+                    break
+                except Exception:
+                    if sig_tmp and os.path.exists(sig_tmp):
+                        os.unlink(sig_tmp)
+
+    return pkg_name, dest, downloaded
+
+
+results = {}
+downloaded_count = 0
+with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+    futures = [pool.submit(ensure_package, p) for p in sorted(download_pkgs)]
+    for fut in concurrent.futures.as_completed(futures):
+        pkg_name, dest, was_dl = fut.result()
+        results[pkg_name] = dest
+        if was_dl:
+            downloaded_count += 1
+
+
+def link_or_copy(src, dst):
+    if os.path.lexists(dst):
+        os.unlink(dst)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+linked_count = 0
+for pkg_name in sorted(stage_pkgs):
+    src = results[pkg_name]
+    link_or_copy(src, os.path.join(stage_pkg_dir, os.path.basename(src)))
+    linked_count += 1
+    sig_src = src + '.sig'
+    if os.path.isfile(sig_src) and os.path.getsize(sig_src) > 0:
+        link_or_copy(sig_src, os.path.join(stage_pkg_dir, os.path.basename(sig_src)))
+
+with open(unit_tsv_path, 'w', encoding='utf-8') as f:
+    for pkg_name in unit_pkgs:
+        f.write(f"unit\t{pkg_name}\t{results[pkg_name]}\n")
+    if profile == 'core':
+        f.write(f"viking\tviking\t{results['viking']}\n")
+
+print(
+    f"Prefetched profile={profile}: {len(stage_pkgs)} staged packages "
+    f"({downloaded_count} downloaded, {linked_count} linked)"
+)
+PY
+
+mkdir -p "$stage_dir/pacman-hooks"
+ln -sfn /dev/null "$stage_dir/pacman-hooks/rebuild-detector.hook"
+
+write_pacman_conf() {
+    local out_conf=$1 hook_dir=$2
+    cat > "$out_conf" <<EOF
+[options]
+HoldPkg     = pacman glibc
+Architecture = aarch64
+DisableSandbox
+SigLevel    = Required DatabaseOptional
+LocalFileSigLevel = Optional
+CacheDir    = /run/image-build/stage/pacman-pkg
+CacheDir    = /var/cache/pacman/pkg
+HookDir     = $hook_dir
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+
+[alarm]
+Include = /etc/pacman.d/mirrorlist
+
+[aur]
+Include = /etc/pacman.d/mirrorlist
+
+[uconsole-arch]
+SigLevel = Optional TrustAll
+Server = https://repo.wdk.kr/uconsole-arch/\$arch
+EOF
+}
+
+write_pacman_conf "$stage_dir/build-pacman.conf" "/run/image-build/stage/pacman-hooks/"
+
+if [[ $profile == base ]]; then
+    mkdir -p "$stage_dir/pacman-hooks-remove"
+    ln -sfn /dev/null "$stage_dir/pacman-hooks-remove/90-mkinitcpio-install.hook"
+    write_pacman_conf "$stage_dir/build-pacman-remove.conf" "/run/image-build/stage/pacman-hooks-remove/"
+fi
+
+# Host systemd enablement staging into $stage_dir/rootfs/etc/systemd/
+unit_root="$work/unit-root"
+mkdir -p \
+    "$unit_root/etc/systemd/system" \
+    "$unit_root/etc/systemd/user" \
+    "$unit_root/usr/lib/systemd/system" \
+    "$unit_root/usr/lib/systemd/user"
+
+viking_pkg=""
+while IFS=$'\t' read -r role pkg_name pkg_path; do
+    if [[ $role == unit ]]; then
+        bsdtar --no-xattrs --no-same-owner --no-fflags -xf "$pkg_path" -C "$unit_root" 'usr/lib/systemd'
+    elif [[ $role == viking ]]; then
+        viking_pkg=$pkg_path
+    fi
+done < "$work/unit-pkgs.tsv"
+
+cp -a \
+    "$repo/config/aio-v2/aio-rtc-fix.service" \
+    "$repo/config/aio-v2/bt-set-address.service" \
+    "$repo/config/steamos/steamos-repos.service" \
+    "$repo/config/steamos/steamos-repos.timer" \
+    "$unit_root/etc/systemd/system/"
+
+cp -a \
+    "$repo/config/aio-v2/aio-reap.service" \
+    "$repo/config/aio-v2/aio-reap.timer" \
+    "$unit_root/etc/systemd/user/"
+
+shopt -s nullglob
+niri_user_units=("$repo/config/image/niri/etc/systemd/user/"*.service)
+if (( ${#niri_user_units[@]} > 0 )); then
+    cp -a "${niri_user_units[@]}" "$unit_root/etc/systemd/user/"
+fi
+shopt -u nullglob
+
+case $profile in
+    base)
+        systemctl --root="$unit_root" enable keyd.service NetworkManager.service
+        ;;
+    core)
+        systemctl --root="$unit_root" enable \
+            chronyd.service gpsd.socket gpsd.service bluetooth.service \
+            power-profiles-daemon.service aio-rtc-fix.service bt-set-address.service \
+            steamos-repos.timer
+        systemctl --root="$unit_root" --global enable aio-reap.timer
+        systemctl --root="$unit_root" set-default multi-user.target
+        ;;
+    niri-dux)
+        systemctl --root="$unit_root" enable greetd.service cups.socket
+        systemctl --root="$unit_root" --global enable dsearch.service
+        systemctl --root="$unit_root" --global add-wants niri.service dms.service
+        systemctl --root="$unit_root" set-default graphical.target
+        ;;
+    plasma-bigscreen)
+        systemctl --root="$unit_root" enable plasmalogin.service cups.socket
+        systemctl --root="$unit_root" set-default graphical.target
+        ;;
+esac
+
+(
+    cd "$unit_root"
+    find etc/systemd -type l -print0 | xargs -0 -r cp -a --remove-destination --parents -t "$stage_dir/rootfs/"
+)
+
+if [[ $profile == core ]]; then
+    mkdir -p "$stage_dir/rootfs/usr/local/share/applications"
+    bsdtar -xOf "$viking_pkg" 'usr/share/applications/viking.desktop' \
+        | sed 's|^Exec=viking|Exec=/usr/local/bin/viking|' \
+        > "$stage_dir/rootfs/usr/local/share/applications/viking.desktop"
+    test -s "$stage_dir/rootfs/usr/local/share/applications/viking.desktop"
+fi

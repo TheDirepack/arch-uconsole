@@ -1,0 +1,8 @@
+#!/bin/sh
+# Only adjust the built-in portrait panel. External and virtual displays are untouched.
+for _ in 1 2 3 4 5; do
+    if kscreen-doctor --outputs | grep -q 'DSI-1'; then
+        exec kscreen-doctor output.DSI-1.rotation.right
+    fi
+    sleep 1
+done

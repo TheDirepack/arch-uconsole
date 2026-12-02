@@ -1,97 +1,62 @@
-# zsh, Powerlevel10k and the Omarchy shell
+# Zsh and Powerlevel10k
 
-Omarchy ships bash with its own prompt and a large set of `omarchy-*` helper
-functions. Moving to zsh is fine, but two things will break silently if you just
-run `chsh`.
+Optional Zsh + Zinit + Powerlevel10k + `fzf-tab` + `zoxide` shell setup using
+[`config/zshrc`](../config/zshrc).
 
-## 1. Your desktop will stop starting
+> [!NOTE]
+> The CM4 Core, Plasma Bigscreen, and Niri + Dux images already preinstall
+> `zsh`, `git`, `fzf`, `zoxide`, and `ttf-meslo-nerd`. Install
+> `ttf-jetbrains-mono-nerd` or run the `pacman` command below on a manual
+> install.
 
-If you followed the console-autologin approach, the Hyprland session launches from
-`~/.bash_profile`. **zsh never reads that file.** After `chsh` you autologin to a
-bare console with no desktop and no obvious reason why.
-
-Port the block to `~/.zprofile` — see [config/zprofile](../config/zprofile):
-
-```zsh
-if [[ -z $WAYLAND_DISPLAY && $XDG_VTNR == 1 ]]; then
-  exec Hyprland &> ~/.local/share/hyprland-session.log
-fi
-```
-
-Test the condition without launching anything:
-
-```bash
-env -u WAYLAND_DISPLAY XDG_VTNR=1 zsh -c '[[ -z $WAYLAND_DISPLAY && $XDG_VTNR == 1 ]] && echo would-start || echo BROKEN'
-env -u WAYLAND_DISPLAY XDG_VTNR=3 zsh -c '[[ -z $WAYLAND_DISPLAY && $XDG_VTNR == 1 ]] && echo BROKEN || echo correctly-skips'
-```
-
-Keep `~/.bash_profile` in place as a fallback.
-
-## 2. The omarchy-* commands stop resolving
-
-`OMARCHY_PATH` and Omarchy's PATH additions come from a POSIX shell script that
-plain zsh cannot source directly. Wrap it:
-
-```zsh
-[ -r /usr/share/omarchy/default/bash/env-bootstrap ] && \
-  emulate sh -c "source /usr/share/omarchy/default/bash/env-bootstrap"
-```
-
-Put it in **both** `.zshrc` and `.zprofile`; login shells and interactive shells
-take different paths. Verify with `zsh -l -c 'command -v omarchy-theme-set'`.
+---
 
 ## Packages
 
-Everything is in the official repos; no AUR needed:
+Everything is in the official Arch Linux ARM repositories:
 
 ```bash
 sudo pacman -S --needed zsh git fzf zoxide ttf-jetbrains-mono-nerd
 ```
 
-Omarchy already uses **JetBrains Mono Nerd Font** everywhere — its foot, Alacritty
-and Ghostty configs all name it — so the font step is usually already done. Guides
-written for Debian tell you to install `fonts-jetbrains-mono`, which is the plain
-typeface **without** Nerd Font glyphs; Powerlevel10k icons would render as boxes.
-Install the `-nerd` variant.
-
-## The wizard does not launch on first terminal
-
-This one is confusing. `foot` launches whatever `$SHELL` says, and a Hyprland
-session that started *before* you ran `chsh` still carries `SHELL=/bin/bash`. You
-get bash, no wizard, and nothing looks wrong.
-
-Either reboot, or pin the terminal explicitly in `~/.config/foot/foot.ini`:
-
-```ini
-[main]
-shell=/usr/bin/zsh
-```
-
 ## Config
 
-[config/zshrc](../config/zshrc) is a Zinit + Powerlevel10k + fzf-tab + zoxide
-setup with the Omarchy bootstrap prepended. Note `HISTFILE=~/.zsh_history`, which
-is the zsh convention.
+Back up any existing `~/.zshrc`, then copy [`config/zshrc`](../config/zshrc)
+into place:
 
-On first interactive launch Zinit clones and compiles the plugins, then the
-Powerlevel10k wizard runs. On a 1280x720 5-inch panel, **Transient prompt is worth
-enabling** — it collapses old prompts back to a single line and reclaims a
-surprising amount of vertical space.
+```bash
+cp config/zshrc ~/.zshrc
+```
 
-If a plugin silently fails to download (fzf-tab did for us), install it directly:
+On first interactive launch, Zinit clones and compiles the plugins and runs the
+Powerlevel10k configuration wizard. On a 1280x720 5-inch display, **enabling
+Transient Prompt** reclaims substantial vertical space by collapsing older
+prompts to a single line.
+
+If a plugin fails to download on first launch (which happened occasionally with
+`fzf-tab`), install it manually:
 
 ```bash
 zsh -i -c 'zinit light Aloxaf/fzf-tab'
-ls ~/.local/share/zinit/plugins/     # expect six entries
+ls ~/.local/share/zinit/plugins/     # expect five entries
 ```
 
-## Validate before you switch shells
+The five plugin directories correspond to `romkatv/powerlevel10k`,
+`zsh-users/zsh-syntax-highlighting`, `zsh-users/zsh-completions`,
+`zsh-users/zsh-autosuggestions`, and `Aloxaf/fzf-tab`.
 
-A broken zsh locks you out of SSH, because SSH uses your login shell. Check first:
+## Validate before switching shells
+
+A broken `~/.zshrc` can lock you out of SSH, because SSH invokes your login
+shell. Verify syntax and startup first:
 
 ```bash
-zsh -n ~/.zshrc && zsh -n ~/.zprofile
+zsh -n ~/.zshrc
 zsh -i -c 'echo ok'
 ```
 
-Only then `sudo chsh -s /usr/bin/zsh $USER`.
+Only after both succeed, switch your default shell:
+
+```bash
+sudo chsh -s /usr/bin/zsh "$USER"
+```

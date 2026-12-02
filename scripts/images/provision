@@ -1,0 +1,205 @@
+#!/usr/bin/bash
+set -eu
+
+payload=/run/image-build
+profile=$(cat "$payload/profile")
+t0=$SECONDS
+step_log() { printf '[provision +%ds] %s\n' $((SECONDS - t0)) "$1"; }
+# Preserve the target's resolver configuration while using QEMU user networking.
+mv /etc/resolv.conf /etc/resolv.conf.image-build
+restore_resolver() {
+    rm -f /etc/resolv.conf
+    mv /etc/resolv.conf.image-build /etc/resolv.conf
+}
+trap restore_resolver EXIT
+printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+step_log "start profile=$profile"
+
+if [[ -s "$payload/stage/build-pacman.conf" ]]; then
+    export UCONSOLE_PACMAN_CONF="$payload/stage/build-pacman.conf"
+fi
+pacman_cmd=(pacman)
+if [[ -n ${UCONSOLE_PACMAN_CONF:-} ]]; then
+    pacman_cmd+=(--config "$UCONSOLE_PACMAN_CONF")
+fi
+
+have_staged_sync=0
+if [[ -d "$payload/stage/pacman-sync" ]]; then
+    shopt -s nullglob
+    sync_dbs=("$payload/stage/pacman-sync/"*.db)
+    shopt -u nullglob
+    if (( ${#sync_dbs[@]} > 0 )); then
+        install -d -m 0755 /var/lib/pacman/sync
+        install -m 0644 "${sync_dbs[@]}" /var/lib/pacman/sync/
+        have_staged_sync=1
+        step_log "staged ${#sync_dbs[@]} pacman sync databases"
+    fi
+fi
+
+if [[ $profile == base ]]; then
+    step_log "base: resize2fs & pre-rootfs"
+    resize2fs /dev/vda2
+    if [[ -d "$payload/firmware" ]]; then
+        install -m 0644 "$payload"/firmware/*.elf "$payload"/firmware/*.dat "$payload"/firmware/*.bin /boot/
+    else
+        test -s /boot/start4.elf
+        test -s /boot/bootcode.bin
+    fi
+    if [[ -d "$payload/stage/pre-rootfs" ]]; then
+        cp -a --no-preserve=ownership "$payload/stage/pre-rootfs/." /
+    else
+        cat > /etc/pacman.d/mirrorlist <<'MIRRORS'
+Server = https://mirrors.dotsrc.org/archlinuxarm/$arch/$repo
+Server = https://mirrors.nju.edu.cn/archlinuxarm/$arch/$repo
+MIRRORS
+    fi
+    grep -qxF DisableSandbox /etc/pacman.conf || sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+    # An initramfs filtered by autodetect would pick up the virtual controller.
+    sed -i '/^HOOKS=/s/\<autodetect\>[[:space:]]*//' /etc/mkinitcpio.conf
+    if ! grep -qxF 'COMPRESSION="zstd"' /etc/mkinitcpio.conf; then
+        if grep -qxF '#COMPRESSION="zstd"' /etc/mkinitcpio.conf; then
+            sed -i 's|^#COMPRESSION="zstd"$|COMPRESSION="zstd"|' /etc/mkinitcpio.conf
+        else
+            printf '\nCOMPRESSION="zstd"\n' >> /etc/mkinitcpio.conf
+        fi
+    fi
+    if ! grep -qxF 'COMPRESSION_OPTIONS=(-T0 -3)' /etc/mkinitcpio.conf; then
+        if grep -Eq '^#COMPRESSION_OPTIONS=\(.*\)$' /etc/mkinitcpio.conf; then
+            sed -i 's|^#COMPRESSION_OPTIONS=(.*)$|COMPRESSION_OPTIONS=(-T0 -3)|' /etc/mkinitcpio.conf
+        else
+            printf '\nCOMPRESSION_OPTIONS=(-T0 -3)\n' >> /etc/mkinitcpio.conf
+        fi
+    fi
+    if pacman -Q linux-aarch64 >/dev/null 2>&1; then
+        step_log "base: remove linux-aarch64"
+        if [[ -s "$payload/stage/build-pacman-remove.conf" ]]; then
+            pacman --config "$payload/stage/build-pacman-remove.conf" -R --noconfirm --noprogressbar linux-aarch64
+        else
+            pacman -R --noconfirm --noprogressbar linux-aarch64
+        fi
+    fi
+    step_log "base: keyring & system packages"
+    keyring_op=-Sy
+    if (( have_staged_sync )); then
+        keyring_op=-S
+    fi
+    "${pacman_cmd[@]}" "$keyring_op" --needed --noconfirm --noprogressbar archlinuxarm-keyring
+    pacman-key --populate archlinuxarm
+    "${pacman_cmd[@]}" -Su --needed --noconfirm --noprogressbar linux-uconsole-cm4-git linux-firmware \
+        pipewire pipewire-pulse wireplumber zram-generator keyd sudo
+    if [[ -f /boot/overlays/clockworkpi-uconsole-cm4.dtbo ]]; then
+        sed -i 's/^dtoverlay=clockworkpi-uconsole$/dtoverlay=clockworkpi-uconsole-cm4/' /boot/config.txt
+    fi
+    kernel=$(sed -n '/^\[cm4\]/,/^\[cm5\]/s/^kernel=//p' /boot/config.txt)
+    overlay=$(sed -n 's/^dtoverlay=\(clockworkpi-uconsole[^,]*\)$/\1/p' /boot/config.txt | head -1)
+    test -s "/boot/$kernel"
+    test -s "/boot/overlays/$overlay.dtbo"
+    step_log "base: rootfs overlay & system config"
+    if [[ -d "$payload/stage/rootfs" ]]; then
+        cp -a --no-preserve=ownership "$payload/stage/rootfs/." /
+    else
+        install -Dm644 "$payload/keyd-default.conf" /etc/keyd/default.conf
+        cat > /etc/systemd/zram-generator.conf <<'ZRAM'
+[zram0]
+zram-size = ram
+compression-algorithm = zstd
+ZRAM
+        printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-wheel
+    fi
+    if [[ ! ( -L /etc/systemd/system/multi-user.target.wants/keyd.service \
+           && -e /etc/systemd/system/multi-user.target.wants/keyd.service \
+           && -L /etc/systemd/system/multi-user.target.wants/NetworkManager.service \
+           && -e /etc/systemd/system/multi-user.target.wants/NetworkManager.service \
+           && -L /etc/systemd/system/dbus-org.freedesktop.nm-dispatcher.service \
+           && -e /etc/systemd/system/dbus-org.freedesktop.nm-dispatcher.service ) ]]; then
+        systemctl --root=/ enable keyd.service NetworkManager.service
+    fi
+    systemctl --root=/ disable sshd.service
+    usermod -aG wheel alarm
+    chown root:root /etc/sudoers.d/10-wheel
+    chmod 0440 /etc/sudoers.d/10-wheel
+    visudo -cf /etc/sudoers
+    passwd -l root
+    chage -d 0 alarm
+    # The device generates its own machine ID and SSH host keys.
+    truncate -s 0 /etc/machine-id
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+elif [[ $profile == core ]]; then
+    step_log "core: resize2fs & tune2fs"
+    resize2fs /dev/vda2
+    # Leave more space for package updates on the 28 GiB images.
+    tune2fs -m 1 /dev/vda2
+    step_log "core: install-apps"
+    "$payload/install-apps" "$profile"
+    step_log "core: install-sdr"
+    "$payload/install-sdr" /var/cache/pacman/pkg/uconsole-sdr
+    step_log "core: mkinitcpio"
+    initramfs=/boot/initramfs-linux-uconsole-cm4-git.img
+    if [[ ! -s $initramfs || ! $initramfs -nt /boot/vmlinuz-linux-uconsole-cm4-git ]]; then
+        mkinitcpio -p linux-uconsole-cm4-git
+    fi
+    test -s "$initramfs"
+    if [[ ! -s /etc/chrony.conf ]]; then
+        install -Dm644 "$payload/aio-v2/chrony.conf" /etc/chrony.conf
+    fi
+    step_log "core: systemd & steamos repos"
+    # NetworkManager handles Wi-Fi; chrony handles both online NTP and offline GPSD time sync.
+    systemctl --root=/ disable systemd-networkd.service systemd-networkd.socket \
+        systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket \
+        systemd-networkd-resolve-hook.socket systemd-networkd-wait-online.service \
+        systemd-timesyncd.service
+    if [[ ! ( -L /etc/systemd/system/multi-user.target.wants/chronyd.service \
+           && -e /etc/systemd/system/multi-user.target.wants/chronyd.service \
+           && -L /etc/systemd/system/sockets.target.wants/gpsd.socket \
+           && -e /etc/systemd/system/sockets.target.wants/gpsd.socket \
+           && -L /etc/systemd/system/multi-user.target.wants/gpsd.service \
+           && -e /etc/systemd/system/multi-user.target.wants/gpsd.service ) ]]; then
+        systemctl --root=/ enable chronyd.service gpsd.socket gpsd.service
+    fi
+    default_target=$(readlink /etc/systemd/system/default.target 2>/dev/null || true)
+    if [[ $default_target != */multi-user.target || ! -e /etc/systemd/system/default.target ]]; then
+        systemctl --root=/ set-default multi-user.target
+    fi
+    if [[ -s /var/lib/pacman/sync/steam-core.db && -s /var/lib/pacman/sync/steam-extra.db && -s /etc/pacman.d/steamos-aarch64.conf ]]; then
+        steamos_include='Include = /etc/pacman.d/steamos-aarch64.conf'
+        if ! grep -Fxq "$steamos_include" /etc/pacman.conf; then
+            printf '\n%s\n' "$steamos_include" >> /etc/pacman.conf
+        fi
+        if [[ ! ( -L /etc/systemd/system/timers.target.wants/steamos-repos.timer \
+               && -e /etc/systemd/system/timers.target.wants/steamos-repos.timer ) ]]; then
+            systemctl --root=/ enable steamos-repos.timer
+        fi
+    else
+        "$payload/steamos/scripts/install-steamos-repos.sh"
+        printf '[options]\nArchitecture = aarch64\nDisableSandbox\nInclude = /etc/pacman.d/steamos-aarch64.conf\n' > "$payload/steam-sync.conf"
+        pacman --config "$payload/steam-sync.conf" -Sy --noprogressbar
+    fi
+else
+    step_log "$profile: install-apps"
+    "$payload/install-apps" "$profile"
+    case $profile in
+        plasma-bigscreen)
+            if [[ ! -s /etc/xdg/autostart/uconsole-rotate-panel.desktop ]]; then
+                install -Dm644 "$payload/rotate-panel.desktop" /etc/xdg/autostart/uconsole-rotate-panel.desktop
+            fi
+            if [[ ! -x /usr/local/libexec/uconsole-rotate-panel ]]; then
+                install -Dm755 "$payload/rotate-panel" /usr/local/libexec/uconsole-rotate-panel
+            fi
+            ;;
+        niri-dux) ;;
+        *)
+            echo "Unknown image profile: $profile" >&2
+            exit 2
+            ;;
+    esac
+    step_log "$profile: configure-graphical-login"
+    "$payload/configure-graphical-login" "$profile"
+fi
+
+if [[ $profile != base ]]; then
+    pacman -Q > /etc/uconsole-image-packages.txt
+    if [[ ! -s /etc/uconsole-image-profile ]] || [[ $(< /etc/uconsole-image-profile) != "$profile" ]]; then
+        printf '%s\n' "$profile" > /etc/uconsole-image-profile
+    fi
+fi
+step_log "done profile=$profile"

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=PyGPSClient
+Exec=/usr/local/bin/pygpsclient
+Categories=Utility;

@@ -1,0 +1,77 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+case $1 in
+    plasma-bigscreen)
+        test -f /usr/share/wayland-sessions/plasma-bigscreen-wayland.desktop
+        if [[ ! -s /etc/plasmalogin.conf.d/10-uconsole.conf ]]; then
+            install -d -m755 /etc/plasmalogin.conf.d
+            cat > /etc/plasmalogin.conf.d/10-uconsole.conf <<'CONFIG'
+[Greeter]
+PreselectedUser=alarm
+PreselectedSession=plasma-bigscreen-wayland.desktop
+CONFIG
+        fi
+        dm_target=$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || true)
+        if [[ $dm_target != */plasmalogin.service || ! -e /etc/systemd/system/display-manager.service ]]; then
+            systemctl --root=/ enable plasmalogin.service
+        fi
+        ;;
+    niri-dux)
+        test -f /usr/share/wayland-sessions/niri.desktop
+        if [[ ! -x /usr/local/bin/dms-greeter ]]; then
+            work=$(mktemp -d)
+            trap 'rm -rf -- "$work"' EXIT
+            archive="$work/dms-greeter-linux-arm64.tar.gz"
+            curl -fsSL --retry 3 https://github.com/duxlabs-dev/dux-greeter/releases/download/v2.1.2/dms-greeter-linux-arm64.tar.gz -o "$archive"
+            printf '%s  %s\n' 621262a97d7065f5451ae175f3d6682e9783b40d94022bab0eda05e41217009f "$archive" | sha256sum -c -
+            tar -xzf "$archive" -C "$work" dms-greeter-linux-arm64
+            install -Dm755 "$work/dms-greeter-linux-arm64" /usr/local/bin/dms-greeter
+        fi
+        if [[ ! -s /etc/greetd/config.toml ]]; then
+            install -d -m755 /etc/greetd/niri
+            cat > /etc/greetd/config.toml <<'CONFIG'
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/local/bin/dms-greeter --command niri --config /etc/greetd/niri/config.kdl"
+user = "greeter"
+CONFIG
+        fi
+        if [[ ! -s /etc/greetd/niri/config.kdl ]]; then
+            install -d -m755 /etc/greetd/niri
+            cat > /etc/greetd/niri/config.kdl <<'CONFIG'
+output "DSI-1" {
+    scale 1
+    transform "270"
+}
+
+hotkey-overlay {
+    skip-at-startup
+}
+CONFIG
+        fi
+        install -d -o greeter -g greeter -m0750 /var/cache/dms-greeter \
+            /var/cache/dms-greeter/.local /var/cache/dms-greeter/.local/state
+        if [[ ! -s /var/cache/dms-greeter/.local/state/memory.json ]]; then
+            cat > /var/cache/dms-greeter/.local/state/memory.json <<'CONFIG'
+{"lastSuccessfulUser":"alarm","lastSessionId":"/usr/share/wayland-sessions/niri.desktop","lastSessionDesktopId":"niri"}
+CONFIG
+        fi
+        chown -R greeter:greeter /var/cache/dms-greeter
+        niri validate -c /etc/greetd/niri/config.kdl
+        dm_target=$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || true)
+        if [[ $dm_target != */greetd.service || ! -e /etc/systemd/system/display-manager.service ]]; then
+            systemctl --root=/ enable greetd.service
+        fi
+        ;;
+    *)
+        printf 'Unknown desktop profile: %s\n' "$1" >&2
+        exit 2
+        ;;
+esac
+default_target=$(readlink /etc/systemd/system/default.target 2>/dev/null || true)
+if [[ $default_target != */graphical.target || ! -e /etc/systemd/system/default.target ]]; then
+    systemctl --root=/ set-default graphical.target
+fi

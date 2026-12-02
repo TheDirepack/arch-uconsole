@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# Build and cache aarch64 Python wheels for meshtastic, PyGPSClient, yattag,
+# and chirp on the host, then stage pip-wheels, assets, and CLI symlinks.
+set -euo pipefail
+
+if [[ $# -ne 3 ]]; then
+    printf 'usage: %s REPO_DIR BUILD_DIR STAGE_DIR\n' "$0" >&2
+    exit 2
+fi
+
+mkdir -p "$2" "$3"
+repo=$(realpath "$1")
+build=$(realpath "$2")
+stage_dir=$(realpath "$3")
+
+for cmd in python3 curl sha256sum tar; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        printf 'Missing host prerequisite: %s\n' "$cmd" >&2
+        exit 1
+    fi
+done
+python3 -m pip --version >/dev/null
+
+dl="$build/downloads"
+mkdir -p "$dl"
+
+detect_alarm_pyver() {
+    local db=""
+    if [[ -s "$dl/pacman-sync/extra.db" ]]; then
+        db="$dl/pacman-sync/extra.db"
+    elif [[ -s "$dl/db/extra.db" ]]; then
+        db="$dl/db/extra.db"
+    fi
+
+    if [[ -z $db ]]; then
+        printf '3.14\n'
+        return 0
+    fi
+
+    python3 - "$db" <<'PY'
+import re, sys, tarfile
+
+db_path = sys.argv[1]
+try:
+    with tarfile.open(db_path, 'r:*') as tf:
+        for m in tf.getmembers():
+            if not m.isfile() or not m.name.endswith('/desc'):
+                continue
+            text = tf.extractfile(m).read().decode('utf-8', 'replace')
+            sections = {}
+            cur = None
+            for line in text.splitlines():
+                if line.startswith('%') and line.endswith('%'):
+                    cur = line[1:-1]
+                    sections[cur] = []
+                elif cur and line != '':
+                    sections[cur].append(line)
+            if sections.get('NAME') == ['python'] and sections.get('VERSION'):
+                match = re.match(r'^(\d+\.\d+)', sections['VERSION'][0])
+                if match:
+                    print(match.group(1))
+                    raise SystemExit(0)
+except Exception:
+    pass
+
+print('3.14')
+PY
+}
+
+pyver=$(detect_alarm_pyver)
+chirp_version=20261127
+chirp_sha256=8ffbb0c7ff335326ae79f075ddee803b6e9f79ad42c52411573bcef8f91d6ea3
+chirp_url="https://github.com/GaryScottMartin/chirp-next-mirror/releases/download/${chirp_version}/chirp-${chirp_version}.tar.gz"
+
+wheelhouse="$dl/wheels-py${pyver}-aarch64"
+stamp="$wheelhouse/.ready"
+chirp_assets="$dl/chirp-assets"
+chirp_tar="$dl/chirp-${chirp_version}.tar.gz"
+
+expected_stamp=$(printf 'pyver=%s\nchirp_version=%s\n' "$pyver" "$chirp_version")
+
+wheelhouse_ready() {
+    [[ ${UCONSOLE_FORCE_HOST_WHEELS:-0} != 1 ]] || return 1
+    [[ -f $stamp ]] || return 1
+    [[ $(<"$stamp") == "$expected_stamp" ]] || return 1
+    [[ -s "$chirp_assets/chirp.png" && -s "$chirp_assets/chirp.desktop" ]] || return 1
+
+    local prefix
+    shopt -s nullglob
+    for prefix in meshtastic pygpsclient yattag chirp; do
+        local matches=("$wheelhouse"/"$prefix"-*.whl)
+        if (( ${#matches[@]} == 0 )); then
+            shopt -u nullglob
+            return 1
+        fi
+    done
+    shopt -u nullglob
+    return 0
+}
+
+if ! wheelhouse_ready; then
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+
+    mkdir -p "$wheelhouse" "$chirp_assets" "$work/wheels" "$work/chirp-src"
+
+    python3 -m pip download --disable-pip-version-check --no-cache-dir \
+        --dest "$work/wheels" \
+        --python-version "$pyver" \
+        --implementation cp \
+        --platform manylinux2014_aarch64 \
+        --platform manylinux_2_17_aarch64 \
+        --platform manylinux_2_28_aarch64 \
+        --platform linux_aarch64 \
+        --only-binary=:all: \
+        meshtastic PyGPSClient
+
+    python3 -m pip wheel --disable-pip-version-check --no-cache-dir \
+        --no-deps --no-build-isolation \
+        --wheel-dir "$work/wheels" \
+        yattag
+
+    if [[ ! -s $chirp_tar ]]; then
+        tar_tmp="$chirp_tar.part.$$.$RANDOM"
+        if ! curl -fsSL --retry 3 --retry-delay 2 "$chirp_url" -o "$tar_tmp" \
+            || ! printf '%s  %s\n' "$chirp_sha256" "$tar_tmp" | sha256sum -c - >/dev/null; then
+            rm -f -- "$tar_tmp"
+            printf 'Failed to download or verify %s\n' "$chirp_url" >&2
+            exit 1
+        fi
+        mv -f "$tar_tmp" "$chirp_tar"
+    else
+        printf '%s  %s\n' "$chirp_sha256" "$chirp_tar" | sha256sum -c - >/dev/null
+    fi
+
+    tar -xzf "$chirp_tar" -C "$work/chirp-src"
+    chirp_src="$work/chirp-src/chirp-${chirp_version}"
+    python3 -m pip wheel --disable-pip-version-check --no-cache-dir \
+        --no-deps --no-build-isolation \
+        --wheel-dir "$work/wheels" \
+        "$chirp_src"
+
+    png_tmp="$chirp_assets/chirp.png.part.$$.$RANDOM"
+    cp "$chirp_src/chirp/share/chirp.png" "$png_tmp"
+    chmod 0644 "$png_tmp"
+    mv -f "$png_tmp" "$chirp_assets/chirp.png"
+
+    desktop_tmp="$chirp_assets/chirp.desktop.part.$$.$RANDOM"
+    sed 's|^Exec=chirp|Exec=/usr/local/bin/chirp|' "$chirp_src/chirp/share/chirp.desktop" > "$desktop_tmp"
+    chmod 0644 "$desktop_tmp"
+    mv -f "$desktop_tmp" "$chirp_assets/chirp.desktop"
+
+    # Prune wheels already satisfied by ALARM system packages.
+    python3 - "$work/wheels" <<'PY'
+import os, re, sys
+
+wheel_dir = sys.argv[1]
+prune = {
+    'packaging',
+    'pyserial',
+    'pyyaml',
+    'requests',
+    'pillow',
+    'charset_normalizer',
+    'idna',
+    'urllib3',
+    'certifi',
+}
+
+for fn in os.listdir(wheel_dir):
+    if not fn.endswith('.whl'):
+        continue
+    dist = fn.split('-', 1)[0]
+    norm = re.sub(r'[-_.]+', '_', dist).lower()
+    if norm in prune:
+        os.unlink(os.path.join(wheel_dir, fn))
+
+required = {'meshtastic', 'pygpsclient', 'yattag', 'chirp'}
+present = {re.sub(r'[-_.]+', '_', fn.split('-', 1)[0]).lower() for fn in os.listdir(wheel_dir) if fn.endswith('.whl')}
+missing = sorted(required - present)
+if missing:
+    raise RuntimeError(f"Missing required built wheels: {', '.join(missing)}")
+PY
+
+    # Atomically publish wheels and .ready stamp into shared wheelhouse.
+    declare -A wanted_wheels=()
+    shopt -s nullglob
+    for whl in "$work/wheels/"*.whl; do
+        base=${whl##*/}
+        wanted_wheels["$base"]=1
+        whl_tmp="$wheelhouse/$base.part.$$.$RANDOM"
+        cp "$whl" "$whl_tmp"
+        chmod 0644 "$whl_tmp"
+        mv -f "$whl_tmp" "$wheelhouse/$base"
+    done
+    for existing in "$wheelhouse/"*.whl; do
+        ebase=${existing##*/}
+        if [[ -z ${wanted_wheels[$ebase]+x} ]]; then
+            rm -f -- "$existing"
+        fi
+    done
+    shopt -u nullglob
+
+    stamp_tmp="$stamp.part.$$.$RANDOM"
+    printf '%s\n' "$expected_stamp" > "$stamp_tmp"
+    chmod 0644 "$stamp_tmp"
+    mv -f "$stamp_tmp" "$stamp"
+fi
+
+mkdir -p \
+    "$stage_dir/pip-wheels" \
+    "$stage_dir/rootfs/usr/local/share/pixmaps" \
+    "$stage_dir/rootfs/usr/local/share/applications" \
+    "$stage_dir/rootfs/usr/local/bin"
+
+shopt -s nullglob
+staged_count=0
+for whl in "$wheelhouse/"*.whl; do
+    dst="$stage_dir/pip-wheels/${whl##*/}"
+    rm -f -- "$dst"
+    ln "$whl" "$dst" 2>/dev/null || cp -a "$whl" "$dst"
+    staged_count=$((staged_count + 1))
+done
+shopt -u nullglob
+
+install -Dm644 "$chirp_assets/chirp.png" "$stage_dir/rootfs/usr/local/share/pixmaps/chirp.png"
+install -Dm644 "$chirp_assets/chirp.desktop" "$stage_dir/rootfs/usr/local/share/applications/chirp.desktop"
+
+for app in meshtastic pygpsclient chirp; do
+    ln -sfn "/opt/uconsole-sdr/python/bin/$app" "$stage_dir/rootfs/usr/local/bin/$app"
+done
+
+printf 'Staged %d Python wheels (py%s) and CHIRP assets into %s\n' "$staged_count" "$pyver" "$stage_dir"

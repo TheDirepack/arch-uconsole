@@ -1,3 +1,6 @@
 *.img
 *.img.zst
 *.pkg.tar.*
+
+/.image-build/
+/images/

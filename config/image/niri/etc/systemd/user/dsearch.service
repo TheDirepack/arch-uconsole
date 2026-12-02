@@ -1,0 +1,10 @@
+[Unit]
+Description=Dux file search index
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/dsearch serve
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
