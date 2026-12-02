@@ -24,6 +24,10 @@ if ! runuser -l alarm -c 'command -v ls && ls --version'; then
     runuser -l alarm -c 'command -v ls && ls --version'
 fi
 
+if [[ -d "$payload/stage/rootfs" ]]; then
+    cp -a --no-preserve=ownership "$payload/stage/rootfs/." /
+fi
+
 if [[ $profile == core ]]; then
     "$payload/install-mepo"
     systemctl --root=/ enable bluetooth.service power-profiles-daemon.service
@@ -32,16 +36,25 @@ elif [[ $profile == niri ]]; then
     install -d -m755 -o alarm -g alarm /home/alarm/.config /home/alarm/.config/niri \
         /home/alarm/.local /home/alarm/.local/share /home/alarm/.local/share/dbus-1 \
         /home/alarm/.local/share/dbus-1/services
-    install -Dm644 -o alarm -g alarm "$payload/niri.kdl" /home/alarm/.config/niri/config.kdl
-    install -Dm644 -o alarm -g alarm "$payload/niri-mimeapps.list" /home/alarm/.config/mimeapps.list
-    install -Dm644 -o alarm -g alarm "$payload/org.freedesktop.secrets.service" \
-        /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service
-    install -d -m755 /etc/xdg/xdg-desktop-portal
-    cat > /etc/xdg/xdg-desktop-portal/niri-portals.conf <<'PORTALS'
+    if [[ ! -s /home/alarm/.config/niri/config.kdl ]]; then
+        install -Dm644 -o alarm -g alarm "$payload/niri.kdl" /home/alarm/.config/niri/config.kdl
+    fi
+    if [[ ! -s /home/alarm/.config/mimeapps.list ]]; then
+        install -Dm644 -o alarm -g alarm "$payload/niri-mimeapps.list" /home/alarm/.config/mimeapps.list
+    fi
+    if [[ ! -s /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service ]]; then
+        install -Dm644 -o alarm -g alarm "$payload/org.freedesktop.secrets.service" \
+            /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service
+    fi
+    chown -R alarm:alarm /home/alarm/.config /home/alarm/.local
+    if [[ ! -s /etc/xdg/xdg-desktop-portal/niri-portals.conf ]]; then
+        install -d -m755 /etc/xdg/xdg-desktop-portal
+        cat > /etc/xdg/xdg-desktop-portal/niri-portals.conf <<'PORTALS'
 [preferred]
 default=gtk;
 org.freedesktop.impl.portal.Secret=gnome-keyring;
 PORTALS
+    fi
     runuser -u alarm -- niri validate -c /home/alarm/.config/niri/config.kdl
     runuser -u alarm -- dms version
     systemctl --global add-wants niri.service dms.service

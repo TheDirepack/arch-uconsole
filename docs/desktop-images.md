@@ -104,16 +104,24 @@ both desktop profiles).
 
 ## Build locally
 
-Run the build on a Linux host with QEMU's AArch64 system emulator, curl, cpio,
-dosfstools, e2fsprogs, mtools, zstd, and util-linux installed.
+Run the build on a Linux host with QEMU's AArch64 system emulator, `curl`,
+`cpio`, `dosfstools`, `e2fsprogs`, `mtools`, `zstd`, `util-linux`, and
+`libarchive` (`bsdtar`) installed. When `aarch64-linux-gnu-gcc`,
+`aarch64-linux-gnu-g++`, `cmake`, `pkg-config`, `fakeroot`, `python3`, and
+`qemu-aarch64` are also present on the host, the custom ARM64 packages (`mepo`,
+`sdrpp-git`, `direwolf`, `gpredict`, `meshtasticd-bin`, `yaml-cpp08-compat`,
+and `libglycin-warmup.so`) are cross-compiled or repackaged natively on the host
+instead of inside the QEMU VM.
 
 ```bash
 ./scripts/build-desktop-images.sh
 ```
 
-Pass `core`, `plasma-bigscreen`, or `niri-dux` to emit just that image.
-The script verifies the upstream image and caches the firmware-ready base.
-Each run provisions the core in an ARM64 VM, then copies it for any requested
-desktop profiles. It writes raw images, compressed archives and checksums to
-`images/`. Build logs and intermediate files are in `.image-build/`.
-Allow at least 60 GB of free space for all three profiles.
+Pass `core`, `plasma-bigscreen`, or `niri-dux` to emit just that image. If
+`.image-build/cm4-core.img` already exists, requesting `plasma-bigscreen` or
+`niri-dux` alone reuses that Core image without rebuilding Core. The script
+stages downloads, archive extraction, boot firmware/`config.txt` updates, and
+static configuration overlays on the host into a read-only staging disk for the
+VM. It writes raw images, compressed archives and checksums to `images/`. Build
+logs and intermediate files are in `.image-build/`. Allow at least 60 GB of free
+space for all three profiles.

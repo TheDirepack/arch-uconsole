@@ -17,7 +17,9 @@ if ! grep -Fxq "$include" "$config"; then
     fi
 fi
 
-"$repo/scripts/refresh-steamos-repos.sh"
+if [[ ! -s /var/lib/steamos-repos/core/steam-core.db || ! -s /var/lib/steamos-repos/extra/steam-extra.db || -n ${UCONSOLE_FORCE_STEAMOS_REFRESH:-} ]]; then
+    "$repo/scripts/refresh-steamos-repos.sh"
+fi
 install -Dm755 "$repo/scripts/refresh-steamos-repos.sh" /usr/local/libexec/refresh-steamos-repos
 install -Dm644 "$repo/config/steamos-aarch64-pacman.conf" /etc/pacman.d/steamos-aarch64.conf
 install -Dm644 "$repo/config/steamos/steamos-repos.service" /etc/systemd/system/steamos-repos.service

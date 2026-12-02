@@ -7,38 +7,51 @@ trap 'rm -rf -- "$build"' EXIT
 mkdir -p /usr/local/share/applications
 
 package_dir=$1
-# Share the makepkg outputs when both profiles are built in the same run.
-if [[ -s $package_dir/libglycin-warmup.so ]]; then
-    pacman -U --noconfirm --noprogressbar "$package_dir/"*.pkg.tar.zst
+stage_dir="$payload/stage"
+stage_pkgs="$stage_dir/sdr-pkgs"
+# Prefer host-built/repackaged SDR packages when staged; otherwise share or build in VM.
+if [[ -s $stage_pkgs/libglycin-warmup.so ]]; then
+    pacman -U --needed --noconfirm --noprogressbar "$stage_pkgs/"*.pkg.tar.zst
+    install -Dm755 "$stage_pkgs/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
+elif [[ -s $package_dir/libglycin-warmup.so ]]; then
+    pacman -U --needed --noconfirm --noprogressbar "$package_dir/"*.pkg.tar.zst
+    install -Dm755 "$package_dir/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
 else
     "$payload/build-sdr-packages" "$payload/sdr" "$package_dir"
+    install -Dm755 "$package_dir/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
 fi
 
-install -Dm755 "$package_dir/libglycin-warmup.so" /usr/local/lib/libglycin-warmup.so
-cat > /usr/local/bin/viking <<'SCRIPT'
+if [[ ! -x /usr/local/bin/viking ]]; then
+    cat > /usr/local/bin/viking <<'SCRIPT'
 #!/bin/sh
 export LD_PRELOAD=/usr/local/lib/libglycin-warmup.so
 exec /usr/bin/viking "$@"
 SCRIPT
-chmod 0755 /usr/local/bin/viking
+    chmod 0755 /usr/local/bin/viking
+fi
 if [[ -f /usr/share/applications/viking.desktop ]]; then
     sed 's|^Exec=viking|Exec=/usr/local/bin/viking|' /usr/share/applications/viking.desktop \
         > /usr/local/share/applications/viking.desktop
 fi
 
-aio=https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/c21ca742775b32ecea30b334e15a2d7f003e511a/aiov2_ctl.py
-curl -fsSL --retry 3 "$aio" -o "$build/aiov2_ctl"
-printf '%s  %s\n' b8d820b70237731940b372e7947bdc2ff877c4c16502d0df8e1a04a21eec7a73 "$build/aiov2_ctl" | sha256sum -c -
-install -m755 "$build/aiov2_ctl" "$payload/sdr/aio-run" "$payload/sdr/sdr-launch" /usr/local/bin/
-install -m755 "$payload/aio-v2/"{aio-rtc-fix,bt-set-address,bt-sco-hci} /usr/local/bin/
-install -m644 "$payload/aio-v2/"{aio-rtc-fix,bt-set-address}.service /etc/systemd/system/
-install -Dm644 "$payload/aio-v2/gpsd" /etc/default/gpsd
+if [[ ! -x /usr/local/bin/aiov2_ctl ]]; then
+    aio=https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/c21ca742775b32ecea30b334e15a2d7f003e511a/aiov2_ctl.py
+    curl -fsSL --retry 3 "$aio" -o "$build/aiov2_ctl"
+    printf '%s  %s\n' b8d820b70237731940b372e7947bdc2ff877c4c16502d0df8e1a04a21eec7a73 "$build/aiov2_ctl" | sha256sum -c -
+    install -m755 "$build/aiov2_ctl" /usr/local/bin/aiov2_ctl
+fi
+if [[ ! -x /usr/local/bin/aio-run ]]; then
+    install -m755 "$payload/sdr/aio-run" "$payload/sdr/sdr-launch" /usr/local/bin/
+    install -m755 "$payload/aio-v2/"{aio-rtc-fix,bt-set-address,bt-sco-hci} /usr/local/bin/
+    install -m644 "$payload/aio-v2/"{aio-rtc-fix,bt-set-address}.service /etc/systemd/system/
+    install -Dm644 "$payload/aio-v2/gpsd" /etc/default/gpsd
+    install -Dm644 "$payload/aio-v2/60-gpio.rules" /etc/udev/rules.d/60-gpio.rules
+    install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/user/
+fi
 systemctl --root=/ enable aio-rtc-fix.service bt-set-address.service
-install -Dm644 "$payload/aio-v2/60-gpio.rules" /etc/udev/rules.d/60-gpio.rules
 getent group gpio >/dev/null || groupadd -r gpio
 getent group rtlsdr >/dev/null || groupadd -r rtlsdr
 usermod -aG gpio,uucp,rtlsdr alarm
-install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/user/
 systemctl --global enable aio-reap.timer
 
 for overlay in i2c-rtc spi1-1cs; do
@@ -58,43 +71,60 @@ python -m venv --system-site-packages /opt/uconsole-sdr/python
 venv=/opt/uconsole-sdr/python/bin
 "$venv/pip" install --no-cache-dir meshtastic PyGPSClient yattag
 chirp_version=20261127
-chirp_url="https://github.com/GaryScottMartin/chirp-next-mirror/releases/download/$chirp_version/chirp-$chirp_version.tar.gz"
-curl -fsSL --retry 3 "$chirp_url" -o "$build/chirp.tar.gz"
-printf '%s  %s\n' 8ffbb0c7ff335326ae79f075ddee803b6e9f79ad42c52411573bcef8f91d6ea3 "$build/chirp.tar.gz" | sha256sum -c -
-tar -xzf "$build/chirp.tar.gz" -C "$build"
-"$venv/pip" install --no-cache-dir --no-deps --no-build-isolation "$build/chirp-$chirp_version"
+if [[ -d "$stage_dir/chirp-src/chirp-$chirp_version" ]]; then
+    cp -a "$stage_dir/chirp-src/chirp-$chirp_version" "$build/"
+    chirp_src="$build/chirp-$chirp_version"
+else
+    chirp_url="https://github.com/GaryScottMartin/chirp-next-mirror/releases/download/$chirp_version/chirp-$chirp_version.tar.gz"
+    curl -fsSL --retry 3 "$chirp_url" -o "$build/chirp.tar.gz"
+    printf '%s  %s\n' 8ffbb0c7ff335326ae79f075ddee803b6e9f79ad42c52411573bcef8f91d6ea3 "$build/chirp.tar.gz" | sha256sum -c -
+    tar -xzf "$build/chirp.tar.gz" -C "$build"
+    chirp_src="$build/chirp-$chirp_version"
+fi
+"$venv/pip" install --no-cache-dir --no-deps --no-build-isolation "$chirp_src"
 for app in meshtastic pygpsclient chirp; do
     test -x "$venv/$app"
     ln -sfn "$venv/$app" "/usr/local/bin/$app"
 done
-install -Dm644 "$build/chirp-$chirp_version/chirp/share/chirp.png" /usr/local/share/pixmaps/chirp.png
-sed 's|^Exec=chirp|Exec=/usr/local/bin/chirp|' "$build/chirp-$chirp_version/chirp/share/chirp.desktop" \
-    > /usr/local/share/applications/chirp.desktop
-cat > /usr/local/share/applications/uconsole-pygpsclient.desktop <<'DESKTOP'
+if [[ ! -s /usr/local/share/pixmaps/chirp.png ]]; then
+    install -Dm644 "$chirp_src/chirp/share/chirp.png" /usr/local/share/pixmaps/chirp.png
+fi
+if [[ ! -s /usr/local/share/applications/chirp.desktop ]]; then
+    sed 's|^Exec=chirp|Exec=/usr/local/bin/chirp|' "$chirp_src/chirp/share/chirp.desktop" \
+        > /usr/local/share/applications/chirp.desktop
+fi
+if [[ ! -s /usr/local/share/applications/uconsole-pygpsclient.desktop ]]; then
+    cat > /usr/local/share/applications/uconsole-pygpsclient.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=PyGPSClient
 Exec=/usr/local/bin/pygpsclient
 Categories=Utility;
 DESKTOP
+fi
 
 "$payload/install-satdump"
 
-cat > /usr/local/share/applications/uconsole-gqrx-aio.desktop <<'DESKTOP'
+if [[ ! -s /usr/local/share/applications/uconsole-gqrx-aio.desktop ]]; then
+    cat > /usr/local/share/applications/uconsole-gqrx-aio.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Gqrx (AIO V2)
 Exec=/usr/local/bin/sdr-launch gqrx SDR -- /usr/bin/gqrx
 Categories=AudioVideo;HamRadio;
 DESKTOP
-cat > /usr/local/share/applications/uconsole-sdrpp-aio.desktop <<'DESKTOP'
+fi
+if [[ ! -s /usr/local/share/applications/uconsole-sdrpp-aio.desktop ]]; then
+    cat > /usr/local/share/applications/uconsole-sdrpp-aio.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=SDR++ (AIO V2)
 Exec=/usr/local/bin/sdr-launch sdrpp SDR -- /usr/bin/sdrpp
 Categories=AudioVideo;HamRadio;
 DESKTOP
-cat > /usr/local/share/applications/uconsole-mepo-aio.desktop <<'DESKTOP'
+fi
+if [[ ! -s /usr/local/share/applications/uconsole-mepo-aio.desktop ]]; then
+    cat > /usr/local/share/applications/uconsole-mepo-aio.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Mepo (AIO V2 GPS)
@@ -102,6 +132,7 @@ Exec=/usr/local/bin/aio-run GPS -- /usr/local/bin/mepo
 Icon=mepo
 Categories=Utility;Geography;Maps;
 DESKTOP
+fi
 update-desktop-database /usr/local/share/applications
 
 ldconfig

@@ -34,8 +34,13 @@ mount -t devpts devpts /target/dev/pts
 mount -t proc proc /target/proc
 mount -t sysfs sysfs /target/sys
 mount -t tmpfs tmpfs /target/run
-mkdir -p /target/run/image-build
+mkdir -p /payload/stage /target/run/image-build
 mount --bind /payload /target/run/image-build
+if [ -f /payload/has-stage ]; then
+    mkdir -p /target/run/image-build/stage
+    stage_dev=$(blkid 2>/dev/null | sed -n 's/^\([^:]*\):.*LABEL="uconsole-stage".*/\1/p' | head -n 1)
+    mount -t ext4 -o ro "${stage_dev:-/dev/vdd}" /target/run/image-build/stage
+fi
 if [ -f /payload/external-cache ]; then
     mkdir /cache
     mount -t ext4 /dev/vdc /cache
@@ -48,6 +53,9 @@ if chroot /target /usr/bin/bash /run/image-build/provision; then
     if [ -f /payload/external-cache ]; then
         umount /target/var/cache/pacman/pkg
         umount /cache
+    fi
+    if [ -f /payload/has-stage ]; then
+        umount /target/run/image-build/stage
     fi
     for mountpoint in run/image-build run sys proc dev/pts dev; do
         umount -l "/target/$mountpoint"

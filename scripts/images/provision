@@ -14,11 +14,20 @@ printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
 
 if [[ $profile == base ]]; then
     resize2fs /dev/vda2
-    install -m 0644 "$payload"/firmware/*.elf "$payload"/firmware/*.dat "$payload"/firmware/*.bin /boot/
-    cat > /etc/pacman.d/mirrorlist <<'MIRRORS'
+    if [[ -d "$payload/firmware" ]]; then
+        install -m 0644 "$payload"/firmware/*.elf "$payload"/firmware/*.dat "$payload"/firmware/*.bin /boot/
+    else
+        test -s /boot/start4.elf
+        test -s /boot/bootcode.bin
+    fi
+    if [[ -d "$payload/stage/pre-rootfs" ]]; then
+        cp -a --no-preserve=ownership "$payload/stage/pre-rootfs/." /
+    else
+        cat > /etc/pacman.d/mirrorlist <<'MIRRORS'
 Server = https://mirrors.dotsrc.org/archlinuxarm/$arch/$repo
 Server = https://mirrors.nju.edu.cn/archlinuxarm/$arch/$repo
 MIRRORS
+    fi
     sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
     # An initramfs filtered by autodetect would pick up the virtual controller.
     sed -i '/^HOOKS=/s/\<autodetect\>[[:space:]]*//' /etc/mkinitcpio.conf
@@ -36,16 +45,21 @@ MIRRORS
     overlay=$(sed -n 's/^dtoverlay=\(clockworkpi-uconsole[^,]*\)$/\1/p' /boot/config.txt | head -1)
     test -s "/boot/$kernel"
     test -s "/boot/overlays/$overlay.dtbo"
-    install -Dm644 "$payload/keyd-default.conf" /etc/keyd/default.conf
-    systemctl --root=/ enable keyd.service NetworkManager.service
-    systemctl --root=/ disable sshd.service
-    cat > /etc/systemd/zram-generator.conf <<'ZRAM'
+    if [[ -d "$payload/stage/rootfs" ]]; then
+        cp -a --no-preserve=ownership "$payload/stage/rootfs/." /
+    else
+        install -Dm644 "$payload/keyd-default.conf" /etc/keyd/default.conf
+        cat > /etc/systemd/zram-generator.conf <<'ZRAM'
 [zram0]
 zram-size = ram
 compression-algorithm = zstd
 ZRAM
+        printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-wheel
+    fi
+    systemctl --root=/ enable keyd.service NetworkManager.service
+    systemctl --root=/ disable sshd.service
     usermod -aG wheel alarm
-    printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-wheel
+    chown root:root /etc/sudoers.d/10-wheel
     chmod 0440 /etc/sudoers.d/10-wheel
     visudo -cf /etc/sudoers
     passwd -l root
@@ -64,7 +78,9 @@ elif [[ $profile == core ]]; then
         mkinitcpio -p linux-uconsole-cm4-git
     fi
     test -s "$initramfs"
-    install -Dm644 "$payload/aio-v2/chrony.conf" /etc/chrony.conf
+    if [[ ! -s /etc/chrony.conf ]]; then
+        install -Dm644 "$payload/aio-v2/chrony.conf" /etc/chrony.conf
+    fi
     # NetworkManager handles Wi-Fi; chrony handles both online NTP and offline GPSD time sync.
     systemctl --root=/ disable systemd-networkd.service systemd-networkd.socket \
         systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket \
@@ -79,8 +95,12 @@ else
     "$payload/install-apps" "$profile"
     case $profile in
         plasma-bigscreen)
-            install -Dm644 "$payload/rotate-panel.desktop" /etc/xdg/autostart/uconsole-rotate-panel.desktop
-            install -Dm755 "$payload/rotate-panel" /usr/local/libexec/uconsole-rotate-panel
+            if [[ ! -s /etc/xdg/autostart/uconsole-rotate-panel.desktop ]]; then
+                install -Dm644 "$payload/rotate-panel.desktop" /etc/xdg/autostart/uconsole-rotate-panel.desktop
+            fi
+            if [[ ! -x /usr/local/libexec/uconsole-rotate-panel ]]; then
+                install -Dm755 "$payload/rotate-panel" /usr/local/libexec/uconsole-rotate-panel
+            fi
             ;;
         niri-dux) ;;
         *)

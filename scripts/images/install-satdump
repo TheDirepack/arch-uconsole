@@ -1,51 +1,55 @@
 #!/usr/bin/bash
 set -euo pipefail
 
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
 prefix=/opt/uconsole-satdump
-debian=https://deb.debian.org/debian/pool/main
-mkdir -p "$work/satdump" "$work/debian" "$prefix/lib" /usr/lib/satdump/plugins
-
-unpack() {
-    local url=$1 checksum=$2 destination=$3
-    curl -fsSL --retry 3 "$url" -o "$work/package.deb"
-    printf '%s  %s\n' "$checksum" "$work/package.deb" | sha256sum -c -
-    bsdtar -xf "$work/package.deb" -C "$work" 'data.tar.*'
-    tar -xf "$work"/data.tar.* -C "$destination"
-    rm -f "$work"/data.tar.*
-}
-
 pacman -S --needed --noconfirm --noprogressbar glfw jemalloc nng libaec orc ocl-icd
-unpack https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_arm64.deb \
-    2630490f0673c189383829e5c4c17c44e2f3c2bedb8ee8747af12586ebf6dbb9 "$work/satdump"
-unpack "$debian/v/volk/libvolk2.5_2.5.2-3_arm64.deb" \
-    abced25af817307578dc6bdde50a689292d3ce78f9976fe8c87a2c15fab614c8 "$work/debian"
-unpack "$debian/h/hdf5/libhdf5-103-1_1.10.8+repack1-1_arm64.deb" \
-    7db9bcfeaeeb2a7ce5e98c55b6ff34d6efc0e3e6bffe61ad37a4eaea9d59c1b2 "$work/debian"
-unpack "$debian/h/hdf5/libhdf5-hl-100_1.10.8+repack1-1_arm64.deb" \
-    6bfe7689d619d6d8ed2c806bcf63aff463cfa2f69a82863f5ed759e6eddedd34 "$work/debian"
-unpack "$debian/a/airspyhf/libairspyhf1_1.6.8-5+b1_arm64.deb" \
-    4310feefe6fbfcb944657da551a106c5bb63286e0546deab4c4167303a28bf03 "$work/debian"
-cp -a "$work/debian/usr/lib/aarch64-linux-gnu/"*.so* "$work/satdump/usr/lib/"*.so "$prefix/lib/"
-cp -a "$work/satdump/usr/bin" "$prefix/"
-cp -a "$work/satdump/usr/share/satdump" /usr/share/
-for plugin in "$work/satdump/usr/lib/satdump/plugins/"*.so; do
-    case ${plugin##*/} in
-        liblimesdr_sdr_support.so|libusrp_sdr_support.so) continue ;;
-    esac
-    install -m755 "$plugin" /usr/lib/satdump/plugins/
-done
-for app in satdump satdump-ui satdump_sdr_server; do
-    cat > "/usr/local/bin/$app" <<SCRIPT
+
+if [[ ! -x "$prefix/bin/satdump" ]]; then
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    debian=https://deb.debian.org/debian/pool/main
+    mkdir -p "$work/satdump" "$work/debian" "$prefix/lib" /usr/lib/satdump/plugins
+
+    unpack() {
+        local url=$1 checksum=$2 destination=$3
+        curl -fsSL --retry 3 "$url" -o "$work/package.deb"
+        printf '%s  %s\n' "$checksum" "$work/package.deb" | sha256sum -c -
+        bsdtar -xf "$work/package.deb" -C "$work" 'data.tar.*'
+        tar -xf "$work"/data.tar.* -C "$destination"
+        rm -f "$work"/data.tar.*
+    }
+
+    unpack https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_arm64.deb \
+        2630490f0673c189383829e5c4c17c44e2f3c2bedb8ee8747af12586ebf6dbb9 "$work/satdump"
+    unpack "$debian/v/volk/libvolk2.5_2.5.2-3_arm64.deb" \
+        abced25af817307578dc6bdde50a689292d3ce78f9976fe8c87a2c15fab614c8 "$work/debian"
+    unpack "$debian/h/hdf5/libhdf5-103-1_1.10.8+repack1-1_arm64.deb" \
+        7db9bcfeaeeb2a7ce5e98c55b6ff34d6efc0e3e6bffe61ad37a4eaea9d59c1b2 "$work/debian"
+    unpack "$debian/h/hdf5/libhdf5-hl-100_1.10.8+repack1-1_arm64.deb" \
+        6bfe7689d619d6d8ed2c806bcf63aff463cfa2f69a82863f5ed759e6eddedd34 "$work/debian"
+    unpack "$debian/a/airspyhf/libairspyhf1_1.6.8-5+b1_arm64.deb" \
+        4310feefe6fbfcb944657da551a106c5bb63286e0546deab4c4167303a28bf03 "$work/debian"
+    cp -a "$work/debian/usr/lib/aarch64-linux-gnu/"*.so* "$work/satdump/usr/lib/"*.so "$prefix/lib/"
+    cp -a "$work/satdump/usr/bin" "$prefix/"
+    cp -a "$work/satdump/usr/share/satdump" /usr/share/
+    for plugin in "$work/satdump/usr/lib/satdump/plugins/"*.so; do
+        case ${plugin##*/} in
+            liblimesdr_sdr_support.so|libusrp_sdr_support.so) continue ;;
+        esac
+        install -m755 "$plugin" /usr/lib/satdump/plugins/
+    done
+    for app in satdump satdump-ui satdump_sdr_server; do
+        cat > "/usr/local/bin/$app" <<SCRIPT
 #!/bin/sh
 export LD_LIBRARY_PATH=$prefix/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
 exec $prefix/bin/$app "\$@"
 SCRIPT
-    chmod 0755 "/usr/local/bin/$app"
-done
-sed 's|^Exec=/usr/bin/satdump-ui|Exec=/usr/local/bin/satdump-ui|' \
-    "$work/satdump/usr/share/applications/satdump.desktop" > /usr/local/share/applications/satdump.desktop
+        chmod 0755 "/usr/local/bin/$app"
+    done
+    sed 's|^Exec=/usr/bin/satdump-ui|Exec=/usr/local/bin/satdump-ui|' \
+        "$work/satdump/usr/share/applications/satdump.desktop" > /usr/local/share/applications/satdump.desktop
+fi
+
 export LD_LIBRARY_PATH="$prefix/lib"
 for binary in "$prefix/bin/"* /usr/lib/satdump/plugins/*.so; do
     if ldd "$binary" | grep 'not found'; then

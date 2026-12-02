@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Mepo (AIO V2 GPS)
+Exec=/usr/local/bin/aio-run GPS -- /usr/local/bin/mepo
+Icon=mepo
+Categories=Utility;Geography;Maps;

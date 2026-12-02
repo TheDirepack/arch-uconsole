@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=SDR++ (AIO V2)
+Exec=/usr/local/bin/sdr-launch sdrpp SDR -- /usr/bin/sdrpp
+Categories=AudioVideo;HamRadio;

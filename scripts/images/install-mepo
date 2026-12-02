@@ -1,6 +1,12 @@
 #!/usr/bin/bash
 set -euo pipefail
 
+if [[ -x /usr/local/bin/mepo && -s /usr/local/share/applications/mepo.desktop ]]; then
+    update-desktop-database /usr/local/share/applications
+    /usr/local/bin/mepo -docmd > /dev/null
+    exit 0
+fi
+
 version=1.3.4
 zig_version=0.14.1
 work=$(mktemp -d)

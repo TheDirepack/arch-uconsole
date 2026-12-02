@@ -1,34 +1,34 @@
 #!/usr/bin/bash
 set -euo pipefail
 
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-releases=https://github.com/duxlabs-dev
+if [[ ! -x /usr/local/bin/dsearch || ! -x /usr/local/bin/dcal || ! -x /usr/local/bin/dfiles || ! -x /usr/local/bin/dgop ]]; then
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    releases=https://github.com/duxlabs-dev
 
-install_companion() {
-    local repo=$1 version=$2 binary=$3 checksum=$4
-    local archive="$binary-linux-arm64.tar.gz"
-    local destination="$work/$repo"
-    mkdir -p "$destination"
-    curl -fsSL --retry 3 "$releases/$repo/releases/download/v$version/$archive" -o "$work/$archive"
-    printf '%s  %s\n' "$checksum" "$work/$archive" | sha256sum -c -
-    tar -xzf "$work/$archive" -C "$destination"
-    install -Dm755 "$destination/$binary-linux-arm64" "/usr/local/bin/$binary"
-}
+    install_companion() {
+        local repo=$1 version=$2 binary=$3 checksum=$4
+        local archive="$binary-linux-arm64.tar.gz"
+        local destination="$work/$repo"
+        mkdir -p "$destination"
+        curl -fsSL --retry 3 "$releases/$repo/releases/download/v$version/$archive" -o "$work/$archive"
+        printf '%s  %s\n' "$checksum" "$work/$archive" | sha256sum -c -
+        tar -xzf "$work/$archive" -C "$destination"
+        install -Dm755 "$destination/$binary-linux-arm64" "/usr/local/bin/$binary"
+    }
 
-install_companion dux-search 2.1.1 dsearch 00c9ed0f521c34f22a7a71faae404ccdb89b10ce45f745332127963565798879
-install_companion dux-calendar 2.1.2 dcal 944bdcfe0908a16cf630d0ded199fe5640bf52497250531d9dd8f9a69f1f0abe
-install_companion dux-files 2.1.2 dfiles bed5f7e1854770f69463979825f2fde45e6fd746896978db52099e421e059b5f
-install_companion dux-gop 2.1.1 dgop b63d112508d642bf7fbd55a99704d310a177fe529de39c06894b941ba53aa84f
+    install_companion dux-search 2.1.1 dsearch 00c9ed0f521c34f22a7a71faae404ccdb89b10ce45f745332127963565798879
+    install_companion dux-calendar 2.1.2 dcal 944bdcfe0908a16cf630d0ded199fe5640bf52497250531d9dd8f9a69f1f0abe
+    install_companion dux-files 2.1.2 dfiles bed5f7e1854770f69463979825f2fde45e6fd746896978db52099e421e059b5f
+    install_companion dux-gop 2.1.1 dgop b63d112508d642bf7fbd55a99704d310a177fe529de39c06894b941ba53aa84f
 
-calendar="$work/dux-calendar/assets/dev.duxlabs.calendar"
-install -Dm644 "$calendar.desktop" /usr/local/share/applications/dev.duxlabs.calendar.desktop
-install -Dm644 "$calendar.svg" /usr/local/share/icons/hicolor/scalable/apps/dev.duxlabs.calendar.svg
-install -Dm644 "$calendar.metainfo.xml" /usr/local/share/metainfo/dev.duxlabs.calendar.metainfo.xml
-update-desktop-database /usr/local/share/applications
+    calendar="$work/dux-calendar/assets/dev.duxlabs.calendar"
+    install -Dm644 "$calendar.desktop" /usr/local/share/applications/dev.duxlabs.calendar.desktop
+    install -Dm644 "$calendar.svg" /usr/local/share/icons/hicolor/scalable/apps/dev.duxlabs.calendar.svg
+    install -Dm644 "$calendar.metainfo.xml" /usr/local/share/metainfo/dev.duxlabs.calendar.metainfo.xml
 
-install -d -m755 /etc/systemd/user
-cat > /etc/systemd/user/dsearch.service <<'UNIT'
+    install -d -m755 /etc/systemd/user
+    cat > /etc/systemd/user/dsearch.service <<'UNIT'
 [Unit]
 Description=Dux file search index
 PartOf=graphical-session.target
@@ -40,4 +40,7 @@ Restart=on-failure
 [Install]
 WantedBy=graphical-session.target
 UNIT
+fi
+
+update-desktop-database /usr/local/share/applications
 systemctl --global enable dsearch.service

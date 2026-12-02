@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Assemble the flashable CM4 core and desktop images in an ARM64 provisioning VM.
+# Assemble the flashable CM4 core and desktop images.
+# Downloads, extraction, boot firmware/config patching, static config overlays,
+# and (when aarch64-linux-gnu-g++ is available) ARM64 package cross-compilation
+# run natively on the host; the ARM64 QEMU VM runs only pacman, Python venv
+# setup, mkinitcpio, and systemd/session wiring.
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -14,9 +18,11 @@ profiles=("$@")
 if (( ${#profiles[@]} == 0 )); then
     profiles=(core plasma-bigscreen niri-dux)
 fi
+want_core=0
 for profile in "${profiles[@]}"; do
     case $profile in
-        core|plasma-bigscreen|niri-dux) ;;
+        core) want_core=1 ;;
+        plasma-bigscreen|niri-dux) ;;
         *) printf 'Unknown image profile: %s\n' "$profile" >&2; exit 2 ;;
     esac
 done
@@ -24,6 +30,8 @@ done
 mkdir -p "$build" "$output"
 build=$(realpath "$build")
 output=$(realpath "$output")
+dl="$build/downloads"
+mkdir -p "$dl"
 exec 9>"$build/.lock"
 flock -n 9
 
@@ -35,17 +43,11 @@ download() {
     fi
 }
 
-download "$base_url" "$build/cm4-base.img.zst"
-download "$base_url.sha256" "$build/cm4-base.img.zst.sha256"
-(cd "$build" && sha256sum -c <(awk '{print $1 "  cm4-base.img.zst"}' cm4-base.img.zst.sha256))
-download "$virt_url/vmlinuz-virt" "$build/vmlinuz-virt"
-download "$virt_url/initramfs-virt" "$build/initramfs-virt"
-download "$virt_url/modloop-virt" "$build/modloop-virt"
-
-if [[ ! -s $build/cm4-base.img ]]; then
-    zstd -d "$build/cm4-base.img.zst" -o "$build/cm4-base.img.part"
-    mv "$build/cm4-base.img.part" "$build/cm4-base.img"
-fi
+download_verified() {
+    local url=$1 destination=$2 algo=$3 expected=$4
+    download "$url" "$destination"
+    printf '%s  %s\n' "$expected" "$destination" | "${algo}sum" -c -
+}
 
 payload=$(mktemp -d "$build/payload.XXXXXX")
 trap 'rm -rf -- "$payload"' EXIT
@@ -60,6 +62,222 @@ cp "$repo/scripts/"{install,refresh}-steamos-repos.sh "$steamos/scripts/"
 cp "$repo/config/steamos-aarch64-pacman.conf" "$steamos/config/"
 cp "$repo/config/steamos/"{steamos-repos.service,steamos-repos.timer} "$steamos/config/steamos/"
 
+stage_satdump_host() {
+    local rootfs=$1
+    local prefix=/opt/uconsole-satdump
+    local debian=https://deb.debian.org/debian/pool/main
+    local tmp
+    tmp=$(mktemp -d "$payload/satdump.XXXXXX")
+    mkdir -p "$tmp/satdump" "$tmp/debian" \
+        "$rootfs$prefix/lib" "$rootfs/usr/lib/satdump/plugins" \
+        "$rootfs/usr/share" "$rootfs/usr/local/bin" "$rootfs/usr/local/share/applications"
+
+    unpack_host_deb() {
+        local url=$1 file=$2 checksum=$3 destination=$4
+        download_verified "$url" "$dl/$file" sha256 "$checksum"
+        bsdtar -xOf "$dl/$file" 'data.tar.*' | bsdtar -xf - -C "$destination"
+    }
+
+    unpack_host_deb https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_arm64.deb \
+        satdump_1.2.2_arm64.deb 2630490f0673c189383829e5c4c17c44e2f3c2bedb8ee8747af12586ebf6dbb9 "$tmp/satdump"
+    unpack_host_deb "$debian/v/volk/libvolk2.5_2.5.2-3_arm64.deb" \
+        libvolk2.5_2.5.2-3_arm64.deb abced25af817307578dc6bdde50a689292d3ce78f9976fe8c87a2c15fab614c8 "$tmp/debian"
+    unpack_host_deb "$debian/h/hdf5/libhdf5-103-1_1.10.8+repack1-1_arm64.deb" \
+        libhdf5-103-1_1.10.8+repack1-1_arm64.deb 7db9bcfeaeeb2a7ce5e98c55b6ff34d6efc0e3e6bffe61ad37a4eaea9d59c1b2 "$tmp/debian"
+    unpack_host_deb "$debian/h/hdf5/libhdf5-hl-100_1.10.8+repack1-1_arm64.deb" \
+        libhdf5-hl-100_1.10.8+repack1-1_arm64.deb 6bfe7689d619d6d8ed2c806bcf63aff463cfa2f69a82863f5ed759e6eddedd34 "$tmp/debian"
+    unpack_host_deb "$debian/a/airspyhf/libairspyhf1_1.6.8-5+b1_arm64.deb" \
+        libairspyhf1_1.6.8-5+b1_arm64.deb 4310feefe6fbfcb944657da551a106c5bb63286e0546deab4c4167303a28bf03 "$tmp/debian"
+
+    cp -a "$tmp/debian/usr/lib/aarch64-linux-gnu/"*.so* "$tmp/satdump/usr/lib/"*.so "$rootfs$prefix/lib/"
+    cp -a "$tmp/satdump/usr/bin" "$rootfs$prefix/"
+    cp -a "$tmp/satdump/usr/share/satdump" "$rootfs/usr/share/"
+    local plugin
+    for plugin in "$tmp/satdump/usr/lib/satdump/plugins/"*.so; do
+        case ${plugin##*/} in
+            liblimesdr_sdr_support.so|libusrp_sdr_support.so) continue ;;
+        esac
+        install -m755 "$plugin" "$rootfs/usr/lib/satdump/plugins/"
+    done
+    local app
+    for app in satdump satdump-ui satdump_sdr_server; do
+        cat > "$rootfs/usr/local/bin/$app" <<SCRIPT
+#!/bin/sh
+export LD_LIBRARY_PATH=$prefix/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
+exec $prefix/bin/$app "\$@"
+SCRIPT
+        chmod 0755 "$rootfs/usr/local/bin/$app"
+    done
+    sed 's|^Exec=/usr/bin/satdump-ui|Exec=/usr/local/bin/satdump-ui|' \
+        "$tmp/satdump/usr/share/applications/satdump.desktop" > "$rootfs/usr/local/share/applications/satdump.desktop"
+    rm -rf -- "$tmp"
+}
+
+stage_dux_host() {
+    local rootfs=$1
+    local releases=https://github.com/duxlabs-dev
+    local tmp
+    tmp=$(mktemp -d "$payload/dux.XXXXXX")
+
+    stage_companion() {
+        local dux_repo=$1 version=$2 binary=$3 checksum=$4
+        local archive="$binary-linux-arm64.tar.gz"
+        local destination="$tmp/$dux_repo"
+        mkdir -p "$destination"
+        download_verified "$releases/$dux_repo/releases/download/v$version/$archive" \
+            "$dl/$archive" sha256 "$checksum"
+        tar -xzf "$dl/$archive" -C "$destination"
+        install -Dm755 "$destination/$binary-linux-arm64" "$rootfs/usr/local/bin/$binary"
+    }
+
+    stage_companion dux-search 2.1.1 dsearch 00c9ed0f521c34f22a7a71faae404ccdb89b10ce45f745332127963565798879
+    stage_companion dux-calendar 2.1.2 dcal 944bdcfe0908a16cf630d0ded199fe5640bf52497250531d9dd8f9a69f1f0abe
+    stage_companion dux-files 2.1.2 dfiles bed5f7e1854770f69463979825f2fde45e6fd746896978db52099e421e059b5f
+    stage_companion dux-gop 2.1.1 dgop b63d112508d642bf7fbd55a99704d310a177fe529de39c06894b941ba53aa84f
+
+    local calendar="$tmp/dux-calendar/assets/dev.duxlabs.calendar"
+    install -Dm644 "$calendar.desktop" "$rootfs/usr/local/share/applications/dev.duxlabs.calendar.desktop"
+    install -Dm644 "$calendar.svg" "$rootfs/usr/local/share/icons/hicolor/scalable/apps/dev.duxlabs.calendar.svg"
+    install -Dm644 "$calendar.metainfo.xml" "$rootfs/usr/local/share/metainfo/dev.duxlabs.calendar.metainfo.xml"
+
+    download_verified \
+        https://github.com/duxlabs-dev/dux-greeter/releases/download/v2.1.2/dms-greeter-linux-arm64.tar.gz \
+        "$dl/dms-greeter-linux-arm64.tar.gz" sha256 \
+        621262a97d7065f5451ae175f3d6682e9783b40d94022bab0eda05e41217009f
+    tar -xzf "$dl/dms-greeter-linux-arm64.tar.gz" -C "$tmp" dms-greeter-linux-arm64
+    install -Dm755 "$tmp/dms-greeter-linux-arm64" "$rootfs/usr/local/bin/dms-greeter"
+    rm -rf -- "$tmp"
+}
+
+stage_steamos_host() {
+    local rootfs=$1
+    local upstream=https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3
+    local cache_dir="$dl/steamos"
+    local repo_name suffix archive
+    mkdir -p "$cache_dir/core" "$cache_dir/extra"
+    for repo_name in core extra; do
+        for suffix in db files; do
+            archive="$cache_dir/$repo_name/steam-$repo_name.$suffix"
+            if [[ ! -s $archive ]]; then
+                curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+                    "$upstream/$repo_name/os/aarch64/$repo_name.$suffix" --output "$archive.part"
+                tar -tf "$archive.part" >/dev/null
+                chmod 0644 "$archive.part"
+                mv "$archive.part" "$archive"
+            fi
+        done
+    done
+    install -d -m 0755 "$rootfs/var/lib/steamos-repos/core" "$rootfs/var/lib/steamos-repos/extra"
+    cp -a "$cache_dir/core/." "$rootfs/var/lib/steamos-repos/core/"
+    cp -a "$cache_dir/extra/." "$rootfs/var/lib/steamos-repos/extra/"
+    install -Dm644 "$repo/config/steamos-aarch64-pacman.conf" "$rootfs/etc/pacman.d/steamos-aarch64.conf"
+    install -Dm755 "$repo/scripts/refresh-steamos-repos.sh" "$rootfs/usr/local/libexec/refresh-steamos-repos"
+    install -Dm644 "$repo/config/steamos/steamos-repos.service" "$rootfs/etc/systemd/system/steamos-repos.service"
+    install -Dm644 "$repo/config/steamos/steamos-repos.timer" "$rootfs/etc/systemd/system/steamos-repos.timer"
+}
+
+prepare_host_stage() {
+    local profile=$1 stage_img=$2
+    local stage_dir="$payload/stage-$profile"
+    local rootfs="$stage_dir/rootfs"
+    rm -rf -- "$stage_dir" "$stage_img"
+    mkdir -p "$rootfs"
+
+    case $profile in
+        base)
+            mkdir -p "$stage_dir/pre-rootfs/etc/pacman.d" "$rootfs/etc/keyd"
+            cp -a "$repo/config/image/base/." "$rootfs/"
+            mv "$rootfs/etc/pacman.d/mirrorlist" "$stage_dir/pre-rootfs/etc/pacman.d/mirrorlist"
+            install -Dm644 "$repo/config/keyd-default.conf" "$rootfs/etc/keyd/default.conf"
+            chmod 0440 "$rootfs/etc/sudoers.d/10-wheel"
+            ;;
+        core)
+            mkdir -p "$stage_dir/sdr-pkgs" "$stage_dir/chirp-src"
+            if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1 && [[ -z ${UCONSOLE_SKIP_HOST_CROSS:-} ]]; then
+                "$repo/scripts/images/host-build-packages" "$repo" "$build" "$build/host-packages"
+                cp "$build/host-packages/"*.pkg.tar.zst "$build/host-packages/libglycin-warmup.so" "$stage_dir/sdr-pkgs/"
+                cp -a "$build/host-packages/mepo-rootfs/." "$rootfs/"
+            fi
+
+            download_verified \
+                https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/c21ca742775b32ecea30b334e15a2d7f003e511a/aiov2_ctl.py \
+                "$dl/aiov2_ctl" sha256 b8d820b70237731940b372e7947bdc2ff877c4c16502d0df8e1a04a21eec7a73
+            install -Dm755 "$dl/aiov2_ctl" "$rootfs/usr/local/bin/aiov2_ctl"
+
+            local chirp_version=20261127
+            download_verified \
+                "https://github.com/GaryScottMartin/chirp-next-mirror/releases/download/$chirp_version/chirp-$chirp_version.tar.gz" \
+                "$dl/chirp-$chirp_version.tar.gz" sha256 8ffbb0c7ff335326ae79f075ddee803b6e9f79ad42c52411573bcef8f91d6ea3
+            tar -xzf "$dl/chirp-$chirp_version.tar.gz" -C "$stage_dir/chirp-src"
+            install -Dm644 "$stage_dir/chirp-src/chirp-$chirp_version/chirp/share/chirp.png" \
+                "$rootfs/usr/local/share/pixmaps/chirp.png"
+            install -d "$rootfs/usr/local/share/applications"
+            sed 's|^Exec=chirp|Exec=/usr/local/bin/chirp|' \
+                "$stage_dir/chirp-src/chirp-$chirp_version/chirp/share/chirp.desktop" \
+                > "$rootfs/usr/local/share/applications/chirp.desktop"
+
+            stage_satdump_host "$rootfs"
+            stage_steamos_host "$rootfs"
+
+            cp -a "$repo/config/image/core/." "$rootfs/"
+            install -Dm644 "$repo/config/aio-v2/chrony.conf" "$rootfs/etc/chrony.conf"
+            install -Dm644 "$repo/config/aio-v2/gpsd" "$rootfs/etc/default/gpsd"
+            install -Dm644 "$repo/config/aio-v2/60-gpio.rules" "$rootfs/etc/udev/rules.d/60-gpio.rules"
+            install -d "$rootfs/etc/systemd/system" "$rootfs/etc/systemd/user" "$rootfs/usr/local/bin"
+            install -m644 "$repo/config/aio-v2/"{aio-rtc-fix,bt-set-address}.service "$rootfs/etc/systemd/system/"
+            install -m644 "$repo/config/aio-v2/"aio-reap.{service,timer} "$rootfs/etc/systemd/user/"
+            install -m755 "$repo/scripts/sdr/"{aio-run,sdr-launch} \
+                "$repo/config/aio-v2/"{aio-rtc-fix,bt-set-address,bt-sco-hci} "$rootfs/usr/local/bin/"
+            cat > "$rootfs/usr/local/bin/viking" <<'SCRIPT'
+#!/bin/sh
+export LD_PRELOAD=/usr/local/lib/libglycin-warmup.so
+exec /usr/bin/viking "$@"
+SCRIPT
+            chmod 0755 "$rootfs/usr/local/bin/viking"
+            ;;
+        niri-dux)
+            stage_dux_host "$rootfs"
+            cp -a "$repo/config/image/niri/." "$rootfs/"
+            install -Dm644 "$repo/scripts/images/niri.kdl" "$rootfs/home/alarm/.config/niri/config.kdl"
+            install -Dm644 "$repo/scripts/images/niri-mimeapps.list" "$rootfs/home/alarm/.config/mimeapps.list"
+            install -Dm644 "$repo/config/keyring/org.freedesktop.secrets.service" \
+                "$rootfs/home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service"
+            ;;
+        plasma-bigscreen)
+            cp -a "$repo/config/image/plasma/." "$rootfs/"
+            install -Dm755 "$repo/scripts/images/rotate-panel" "$rootfs/usr/local/libexec/uconsole-rotate-panel"
+            install -Dm644 "$repo/scripts/images/rotate-panel.desktop" \
+                "$rootfs/etc/xdg/autostart/uconsole-rotate-panel.desktop"
+            ;;
+    esac
+
+    local stage_mb
+    stage_mb=$(du -sm "$stage_dir" | awk '{print $1 + 64}')
+    if (( stage_mb < 32 )); then
+        stage_mb=32
+    fi
+    truncate -s "${stage_mb}M" "$stage_img"
+    mkfs.ext4 -q -F -L uconsole-stage -d "$stage_dir" "$stage_img"
+    rm -rf -- "$stage_dir"
+}
+
+patch_boot_config() {
+    local card=$1
+    local tmp_cfg="$payload/config.txt"
+    rm -f -- "$tmp_cfg"
+    mcopy -o -i "$card@@1048576" ::config.txt "$tmp_cfg"
+    sed -i 's/^dtoverlay=clockworkpi-uconsole$/dtoverlay=clockworkpi-uconsole-cm4/' "$tmp_cfg"
+    if ! grep -Fxq 'dtoverlay=i2c-rtc,pcf85063a' "$tmp_cfg"; then
+        sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtparam=i2c_arm=on\ndtoverlay=i2c-rtc,pcf85063a' "$tmp_cfg"
+    fi
+    if ! grep -Fxq 'dtoverlay=spi1-1cs' "$tmp_cfg"; then
+        sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtoverlay=spi1-1cs' "$tmp_cfg"
+    fi
+    sed -i 's/^# gpio=11=op,dh$/gpio=11=op,dh/' "$tmp_cfg"
+    mcopy -o -i "$card@@1048576" "$tmp_cfg" ::config.txt
+    rm -f -- "$tmp_cfg"
+}
+
 run_guest() {
     local profile=$1 card=$2
     local cache="$build/cache.img"
@@ -67,7 +285,9 @@ run_guest() {
         truncate -s 8G "$cache"
         mkfs.ext4 -q -F "$cache"
     fi
-    touch "$payload/payload/external-cache"
+    local stage_img="$payload/stage-$profile.img"
+    prepare_host_stage "$profile" "$stage_img"
+    touch "$payload/payload/external-cache" "$payload/payload/has-stage"
     printf '%s\n' "$profile" > "$payload/payload/profile"
     cp "$build/initramfs-virt" "$payload/initramfs"
     (
@@ -78,12 +298,14 @@ run_guest() {
     timeout "${UCONSOLE_VM_TIMEOUT:-240m}" qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "${UCONSOLE_VM_CPUS:-2}" -m "${UCONSOLE_VM_MEMORY:-1536}" \
         -display none -serial stdio -monitor none -no-reboot -kernel "$build/vmlinuz-virt" -initrd "$payload/initramfs" \
         -append 'console=ttyAMA0 rdinit=/build-init loglevel=3' \
+        -drive "file=$stage_img,if=none,id=stage,format=raw,readonly=on" -device virtio-blk-device,drive=stage \
         -drive "file=$cache,if=none,id=cache,format=raw" -device virtio-blk-device,drive=cache \
         -drive "file=$build/modloop-virt,if=none,id=modules,format=raw,readonly=on" \
         -device virtio-blk-device,drive=modules \
         -drive "file=$card,if=none,id=card,format=raw" -device virtio-blk-device,drive=card \
         -netdev user,id=net -device virtio-net-device,netdev=net \
         -device virtio-rng-device < /dev/null 2>&1 | tee "$build/$profile.log"
+    rm -f -- "$stage_img" "$payload/payload/has-stage"
     tr -d "\r" < "$build/$profile.log" | grep -x "UCONSOLE_IMAGE_BUILD_OK"
 }
 
@@ -100,30 +322,49 @@ check_boot_partition() {
     rm -f -- "$boot"
 }
 
-if [[ ! -s $build/cm4-common.img ]]; then
-    mkdir -p "$build/firmware"
-    # The pinned upstream image starts its FAT partition at sector 2048.
-    rm -f "$build/firmware/config.txt"
-    mcopy -o -i "$build/cm4-base.img@@1048576" ::config.txt "$build/firmware/"
-    if [[ ! -s $build/firmware/bootcode.bin ]]; then
-        "$repo/scripts/fix-boot-firmware.sh" "$build/firmware"
-    fi
-    cp -a "$build/firmware" "$payload/payload/"
-    cp --reflink=auto --sparse=always "$build/cm4-base.img" "$build/cm4-common.work.img"
-    truncate -s "$image_size" "$build/cm4-common.work.img"
-    printf ', +\n' | sfdisk -N 2 --no-reread "$build/cm4-common.work.img"
-    run_guest base "$build/cm4-common.work.img"
-    mv "$build/cm4-common.work.img" "$build/cm4-common.img"
-    rm -rf -- "$payload/payload/firmware"
-fi
+if (( want_core )) || [[ ! -s $build/cm4-core.img ]]; then
+    download "$base_url" "$build/cm4-base.img.zst"
+    download "$base_url.sha256" "$build/cm4-base.img.zst.sha256"
+    (cd "$build" && sha256sum -c <(awk '{print $1 "  cm4-base.img.zst"}' cm4-base.img.zst.sha256))
+    download "$virt_url/vmlinuz-virt" "$build/vmlinuz-virt"
+    download "$virt_url/initramfs-virt" "$build/initramfs-virt"
+    download "$virt_url/modloop-virt" "$build/modloop-virt"
 
-core_card="$build/cm4-core.work.img"
-cp --reflink=auto --sparse=always "$build/cm4-common.img" "$core_card"
-truncate -s "$image_size" "$core_card"
-printf ', +\n' | sfdisk -N 2 --no-reread "$core_card"
-run_guest core "$core_card"
-check_boot_partition "$core_card"
-mv "$core_card" "$build/cm4-core.img"
+    if [[ ! -s $build/cm4-base.img ]]; then
+        zstd -d "$build/cm4-base.img.zst" -o "$build/cm4-base.img.part"
+        mv "$build/cm4-base.img.part" "$build/cm4-base.img"
+    fi
+
+    if [[ ! -s $build/cm4-common.img ]]; then
+        mkdir -p "$build/firmware"
+        # The pinned upstream image starts its FAT partition at sector 2048.
+        rm -f "$build/firmware/config.txt"
+        mcopy -o -i "$build/cm4-base.img@@1048576" ::config.txt "$build/firmware/"
+        if [[ ! -s $build/firmware/bootcode.bin ]]; then
+            "$repo/scripts/fix-boot-firmware.sh" "$build/firmware"
+        fi
+        cp --reflink=auto --sparse=always "$build/cm4-base.img" "$build/cm4-common.work.img"
+        truncate -s "$image_size" "$build/cm4-common.work.img"
+        printf ', +\n' | sfdisk -N 2 --no-reread "$build/cm4-common.work.img"
+        mcopy -o -i "$build/cm4-common.work.img@@1048576" \
+            "$build/firmware/"*.elf "$build/firmware/"*.dat "$build/firmware/"*.bin ::
+        run_guest base "$build/cm4-common.work.img"
+        mv "$build/cm4-common.work.img" "$build/cm4-common.img"
+    fi
+
+    core_card="$build/cm4-core.work.img"
+    cp --reflink=auto --sparse=always "$build/cm4-common.img" "$core_card"
+    truncate -s "$image_size" "$core_card"
+    printf ', +\n' | sfdisk -N 2 --no-reread "$core_card"
+    patch_boot_config "$core_card"
+    run_guest core "$core_card"
+    check_boot_partition "$core_card"
+    mv "$core_card" "$build/cm4-core.img"
+else
+    download "$virt_url/vmlinuz-virt" "$build/vmlinuz-virt"
+    download "$virt_url/initramfs-virt" "$build/initramfs-virt"
+    download "$virt_url/modloop-virt" "$build/modloop-virt"
+fi
 
 for profile in "${profiles[@]}"; do
     card="$build/cm4-$profile.img"

@@ -1,0 +1,568 @@
+#!/usr/bin/env bash
+# Cross-compile and repackage custom ARM64 SDR/map packages natively on the x86_64 host.
+set -euo pipefail
+
+if [[ $# -ne 3 ]]; then
+    printf 'usage: %s REPO_DIR BUILD_DIR OUT_DIR\n' "$0" >&2
+    exit 2
+fi
+
+repo=$(realpath "$1")
+build=$(realpath "$2")
+out=$(realpath "$3")
+
+for cmd in aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-ar aarch64-linux-gnu-ranlib \
+           cmake make curl bsdtar fakeroot python3 pkg-config qemu-aarch64; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        printf 'Missing host cross-build prerequisite: %s\n' "$cmd" >&2
+        exit 1
+    fi
+done
+
+dl="$build/downloads"
+db_dir="$dl/db"
+pkg_cache="$dl/sysroot-pkgs"
+sysroot="$build/sysroot"
+host_tools="$build/host-tools"
+work=$(mktemp -d "$build/host-work.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+mkdir -p "$dl" "$db_dir" "$pkg_cache" "$out"
+
+download_verified() {
+    local url=$1 dest=$2 algo=$3 expected=$4
+    if [[ ! -s $dest ]]; then
+        curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$dest.part"
+        mv "$dest.part" "$dest"
+    fi
+    if [[ $algo != none ]]; then
+        printf '%s  %s\n' "$expected" "$dest" | "${algo}sum" -c -
+    fi
+}
+
+sync_db() {
+    local name=$1
+    local dest="$db_dir/$name.db"
+    local url="https://mirrors.dotsrc.org/archlinuxarm/aarch64/$name/$name.db"
+    if [[ ! -s $dest ]] || [[ -n $(find "$dest" -mmin +1440 2>/dev/null) ]]; then
+        curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$dest.part"
+        mv "$dest.part" "$dest"
+    fi
+}
+
+setup_sysroot() {
+    local stamp="$sysroot/.uconsole-sysroot-v2"
+    if [[ -f $stamp && -z ${UCONSOLE_FORCE_HOST_SYSROOT:-} ]]; then
+        return 0
+    fi
+    sync_db core
+    sync_db extra
+
+    rm -rf -- "$sysroot" "$host_tools"
+    mkdir -p "$sysroot" "$host_tools"
+
+    local resolved="$work/sysroot-pkgs.txt"
+    python3 - "$db_dir" "$resolved" <<'PY'
+import glob, os, re, sys, tarfile
+
+db_dir, out_file = sys.argv[1], sys.argv[2]
+
+def parse_sections(text):
+    sections = {}
+    cur = None
+    for line in text.splitlines():
+        if line.startswith('%') and line.endswith('%'):
+            cur = line[1:-1]
+            sections[cur] = []
+        elif cur and line != '':
+            sections[cur].append(line)
+    return sections
+
+dbs = {}
+for repo in ('core', 'extra'):
+    path = os.path.join(db_dir, f'{repo}.db')
+    with tarfile.open(path, 'r:*') as tf:
+        temp = {}
+        for m in tf.getmembers():
+            if not m.isfile():
+                continue
+            pkgdir, fname = m.name.split('/', 1)
+            if fname in ('desc', 'depends'):
+                s = parse_sections(tf.extractfile(m).read().decode('utf-8', 'replace'))
+                temp.setdefault(pkgdir, {}).update(s)
+        for s in temp.values():
+            name = s['NAME'][0]
+            if name in dbs:
+                continue
+            dbs[name] = {
+                'repo': repo,
+                'filename': s['FILENAME'][0],
+                'sha256': s.get('SHA256SUM', [''])[0],
+                'depends': [re.split(r'[<>=]', x)[0] for x in s.get('DEPENDS', [])],
+                'provides': [re.split(r'[<>=]', x)[0] for x in s.get('PROVIDES', [])],
+            }
+
+provides = {}
+for name, d in dbs.items():
+    provides.setdefault(name, []).append(name)
+    for p in d['provides']:
+        provides.setdefault(p, []).append(name)
+
+preferred = {
+    'jack': 'pipewire-jack',
+    'sdl2': 'sdl2-compat',
+    'ffmpeg': 'ffmpeg',
+    'iptables': 'iptables',
+    'awk': 'gawk',
+    'sh': 'bash',
+}
+
+roots = [
+    'filesystem', 'glibc', 'linux-api-headers', 'gcc', 'gcc-libs', 'libgcc', 'libstdc++',
+    'zlib', 'zstd', 'fftw', 'glew', 'glfw', 'libvolk', 'rtl-sdr', 'hackrf', 'airspy',
+    'bladerf', 'limesuite', 'libiio', 'libad9361', 'soapysdr', 'rtaudio', 'portaudio',
+    'codec2', 'alsa-lib', 'gpsd', 'hamlib', 'curl', 'gtk3', 'sdl2-compat', 'sdl2_gfx',
+    'sdl2_image', 'sdl2_ttf', 'libglvnd', 'mesa', 'wayland', 'libx11', 'pkgconf',
+    'pipewire-jack', 'intltool', 'i2c-tools', 'libgpiod', 'libinput', 'libuv',
+    'openssl-3', 'ulfius',
+]
+
+seen = set()
+order = []
+stack = list(roots)
+while stack:
+    req = stack.pop(0)
+    pkg = preferred.get(req, req)
+    if pkg not in dbs and req in provides:
+        cands = sorted(provides[req])
+        pkg = next((c for c in cands if c in preferred.values()), cands[0])
+    if pkg not in dbs or pkg in seen:
+        continue
+    seen.add(pkg)
+    order.append(pkg)
+    for dep in dbs[pkg]['depends']:
+        if dep not in seen:
+            stack.append(dep)
+
+# Extract filesystem first so root symlinks (/lib -> usr/lib, etc.) exist beforehand.
+order.sort(key=lambda p: (0 if p == 'filesystem' else 1, p))
+
+with open(out_file, 'w') as f:
+    for p in order:
+        d = dbs[p]
+        f.write(f"{p}\t{d['repo']}\t{d['filename']}\t{d['sha256']}\n")
+print(f"Resolved {len(order)} sysroot packages")
+PY
+
+    local cache_img="$build/cache.img"
+    local has_cache_img=0
+    if [[ -s $cache_img ]] && command -v debugfs >/dev/null 2>&1; then
+        has_cache_img=1
+    fi
+
+    while IFS=$'\t' read -r pkg pkg_repo filename sha256; do
+        local pkg_file="$pkg_cache/$filename"
+        if [[ ! -s $pkg_file ]]; then
+            if (( has_cache_img )); then
+                debugfs -R "dump /$filename $pkg_file.part" "$cache_img" >/dev/null 2>&1 || rm -f -- "$pkg_file.part"
+                if [[ -s $pkg_file.part ]]; then
+                    mv "$pkg_file.part" "$pkg_file"
+                fi
+            fi
+            if [[ ! -s $pkg_file ]]; then
+                download_verified \
+                    "https://mirrors.dotsrc.org/archlinuxarm/aarch64/$pkg_repo/$filename" \
+                    "$pkg_file" sha256 "$sha256"
+            fi
+        fi
+        if [[ -n $sha256 ]]; then
+            printf '%s  %s\n' "$sha256" "$pkg_file" | sha256sum -c - >/dev/null
+        fi
+        if [[ $pkg == intltool ]]; then
+            bsdtar --no-xattrs --no-same-owner --no-fflags -xf "$pkg_file" --exclude='.PKGINFO' --exclude='.MTREE' --exclude='.BUILDINFO' --exclude='.INSTALL' -C "$host_tools"
+        else
+            bsdtar --no-xattrs --no-same-owner --no-fflags -xf "$pkg_file" --exclude='.PKGINFO' --exclude='.MTREE' --exclude='.BUILDINFO' --exclude='.INSTALL' -C "$sysroot"
+        fi
+    done < "$resolved"
+
+    # Arch's cross-gcc defaults to native-system-header-dir=/include under --sysroot.
+    ln -sfn usr/include "$sysroot/include"
+
+    # Normalize absolute symlinks inside sysroot so ld/pkg-config/zig resolve within sysroot.
+    python3 - "$sysroot" <<'PY'
+import os, sys
+
+sysroot = os.path.realpath(sys.argv[1])
+count = 0
+for dirpath, dirnames, filenames in os.walk(sysroot):
+    for name in dirnames + filenames:
+        full = os.path.join(dirpath, name)
+        if not os.path.islink(full):
+            continue
+        target = os.readlink(full)
+        if target.startswith('/'):
+            abs_target = os.path.join(sysroot, target.lstrip('/'))
+            rel = os.path.relpath(abs_target, dirpath)
+            os.unlink(full)
+            os.symlink(rel, full)
+            count += 1
+print(f"Normalized {count} absolute sysroot symlinks")
+PY
+
+    # Make host aarch64-linux-gnu-g++ version match ALARM C++ headers if patch level differs.
+    local host_cxx_ver alarm_cxx_dir
+    host_cxx_ver=$(aarch64-linux-gnu-g++ -dumpversion)
+    alarm_cxx_dir=$(find "$sysroot/usr/include/c++" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)
+    if [[ -n $alarm_cxx_dir && ! -e "$sysroot/usr/include/c++/$host_cxx_ver" ]]; then
+        ln -sfn "$(basename "$alarm_cxx_dir")" "$sysroot/usr/include/c++/$host_cxx_ver"
+    fi
+
+    touch "$stamp"
+}
+
+pack_arch_pkg() {
+    local stage_root=$1 pkg_file=$2 pkgname=$3 pkgver=$4 pkgdesc=$5 url=$6 license=$7
+    shift 7
+    # Remaining args are key=value lines: depend=..., provides=..., conflict=..., backup=...
+    local size builddate
+    size=$(python3 - "$stage_root" <<'PY'
+import os, sys
+total = 0
+for dp, _, fns in os.walk(sys.argv[1]):
+    for fn in fns:
+        p = os.path.join(dp, fn)
+        if not os.path.islink(p):
+            total += os.path.getsize(p)
+print(total)
+PY
+)
+    builddate=$(date +%s)
+    {
+        printf 'pkgname = %s\n' "$pkgname"
+        printf 'pkgbase = %s\n' "$pkgname"
+        printf 'xdata = pkgtype=pkg\n'
+        printf 'pkgver = %s\n' "$pkgver"
+        printf 'pkgdesc = %s\n' "$pkgdesc"
+        printf 'url = %s\n' "$url"
+        printf 'builddate = %s\n' "$builddate"
+        printf 'packager = uConsole Host Cross-Builder\n'
+        printf 'size = %s\n' "$size"
+        printf 'arch = aarch64\n'
+        printf 'license = %s\n' "$license"
+        local kv
+        for kv in "$@"; do
+            printf '%s = %s\n' "${kv%%=*}" "${kv#*=}"
+        done
+    } > "$stage_root/.PKGINFO"
+
+    (
+        cd "$stage_root"
+        local entries=()
+        mapfile -d '' -t entries < <(find . -mindepth 1 -maxdepth 1 ! -name '.PKGINFO' -printf '%P\0' | LC_ALL=C sort -z)
+        fakeroot env LC_ALL=C bsdtar --zstd -cf "$pkg_file.part" .PKGINFO "${entries[@]}"
+    )
+    mv "$pkg_file.part" "$pkg_file"
+    printf 'Packed %s\n' "$pkg_file"
+}
+
+setup_sysroot
+
+alarm_cxx_dir=$(find "$sysroot/usr/include/c++" -mindepth 1 -maxdepth 1 -type d | sort | head -n 1)
+if [[ -z $alarm_cxx_dir || ! -d "$alarm_cxx_dir/aarch64-unknown-linux-gnu" ]]; then
+    printf 'Missing ALARM C++ headers in %s/usr/include/c++\n' "$sysroot" >&2
+    exit 1
+fi
+
+export PATH="$host_tools/usr/bin:$PATH"
+export PKG_CONFIG_SYSROOT_DIR="$sysroot"
+export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+export PKG_CONFIG_PATH=""
+
+jobs=$(nproc)
+common_base_flags="--sysroot=$sysroot -B$sysroot/usr/lib -O2 -march=armv8-a"
+common_c_flags="$common_base_flags -isystem $sysroot/usr/include"
+common_cxx_flags="$common_base_flags -nostdinc++ -isystem $alarm_cxx_dir -isystem $alarm_cxx_dir/aarch64-unknown-linux-gnu -isystem $alarm_cxx_dir/backward -isystem $sysroot/usr/include"
+common_ld_flags="--sysroot=$sysroot -B$sysroot/usr/lib -L$sysroot/usr/lib -Wl,-rpath-link,$sysroot/usr/lib"
+
+cat > "$work/toolchain.cmake" <<CMAKE
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_SYSROOT "$sysroot")
+set(CMAKE_FIND_ROOT_PATH "$sysroot")
+set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
+set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
+set(CMAKE_AR aarch64-linux-gnu-ar)
+set(CMAKE_RANLIB aarch64-linux-gnu-ranlib)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+set(CMAKE_C_FLAGS_INIT "$common_c_flags")
+set(CMAKE_CXX_FLAGS_INIT "$common_cxx_flags")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "$common_ld_flags")
+set(CMAKE_MODULE_LINKER_FLAGS_INIT "$common_ld_flags")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "$common_ld_flags")
+CMAKE
+
+# 1. yaml-cpp08-compat from Debian 13 arm64 .deb (zero compile)
+yaml_pkg="$out/yaml-cpp08-compat-0.8.0-2-aarch64.pkg.tar.zst"
+if [[ ! -s $yaml_pkg || -n ${UCONSOLE_FORCE_HOST_BUILD:-} ]]; then
+    yaml_deb="$dl/libyaml-cpp0.8_0.8.0+dfsg-7_arm64.deb"
+    download_verified \
+        "https://deb.debian.org/debian/pool/main/y/yaml-cpp/libyaml-cpp0.8_0.8.0+dfsg-7_arm64.deb" \
+        "$yaml_deb" sha256 a20127bae21c819ad03ac364740b6354992143702dc4735cf77910b9df847348
+    mkdir -p "$work/yaml-deb" "$work/yaml-pkg/usr/lib"
+    bsdtar -xOf "$yaml_deb" 'data.tar.*' | bsdtar -xf - -C "$work/yaml-deb"
+    cp -P "$work/yaml-deb/usr/lib/aarch64-linux-gnu/libyaml-cpp.so.0.8"* "$work/yaml-pkg/usr/lib/"
+    install -Dm644 "$work/yaml-deb/usr/share/doc/libyaml-cpp0.8/copyright" \
+        "$work/yaml-pkg/usr/share/licenses/yaml-cpp08-compat/LICENSE"
+    pack_arch_pkg "$work/yaml-pkg" "$yaml_pkg" \
+        yaml-cpp08-compat 0.8.0-2 \
+        "yaml-cpp 0.8 runtime library (compat for prebuilt meshtasticd)" \
+        "https://github.com/jbeder/yaml-cpp" MIT \
+        depend=gcc-libs depend=glibc
+fi
+
+# 2. meshtasticd-bin from OpenSUSE Debian 13 arm64 .deb (zero compile)
+mesh_pkg="$out/meshtasticd-bin-2.7.26.61-4-aarch64.pkg.tar.zst"
+if [[ ! -s $mesh_pkg || -n ${UCONSOLE_FORCE_HOST_BUILD:-} ]]; then
+    mesh_deb="$dl/meshtasticd_2.7.26.61~obs54e0d8d~beta_arm64.deb"
+    download_verified \
+        "https://download.opensuse.org/repositories/network:/Meshtastic:/beta/Debian_13/arm64/meshtasticd_2.7.26.61~obs54e0d8d~beta_arm64.deb" \
+        "$mesh_deb" sha512 8c4198364d51f809f5fcda93fac2d9800c4a1ef2e0f0e8e3e42d41b1323b6e065a6d35d6fca7a69e58ac6f096035d521aad0081524e4f205d8213e44a8a5aa50
+    mkdir -p "$work/mesh-deb" "$work/mesh-pkg"
+    bsdtar -xOf "$mesh_deb" 'data.tar.*' | bsdtar -xf - -C "$work/mesh-deb"
+    install -Dm755 "$work/mesh-deb/usr/bin/meshtasticd" "$work/mesh-pkg/usr/bin/meshtasticd"
+    install -Dm755 "$work/mesh-deb/usr/bin/meshtasticd-start.sh" "$work/mesh-pkg/usr/bin/meshtasticd-start.sh"
+    install -Dm644 "$work/mesh-deb/lib/systemd/system/meshtasticd.service" \
+        "$work/mesh-pkg/usr/lib/systemd/system/meshtasticd.service"
+    install -Dm644 "$work/mesh-deb/usr/lib/udev/rules.d/60-meshtasticd.rules" \
+        "$work/mesh-pkg/usr/lib/udev/rules.d/60-meshtasticd.rules"
+    install -d "$work/mesh-pkg/usr/share/meshtasticd"
+    cp -a "$work/mesh-deb/usr/share/meshtasticd/web" "$work/mesh-pkg/usr/share/meshtasticd/"
+    install -d "$work/mesh-pkg/etc/meshtasticd/config.d" "$work/mesh-pkg/etc/meshtasticd/ssl"
+    cp -a "$work/mesh-deb/etc/meshtasticd/." "$work/mesh-pkg/etc/meshtasticd/"
+    install -Dm644 /dev/stdin "$work/mesh-pkg/usr/lib/sysusers.d/meshtasticd.conf" <<'EOF'
+g spi - -
+g gpio - -
+u meshtasticd - "Meshtastic daemon" /var/lib/meshtasticd
+m meshtasticd spi
+m meshtasticd gpio
+m meshtasticd uucp
+EOF
+    install -Dm644 /dev/stdin "$work/mesh-pkg/usr/lib/tmpfiles.d/meshtasticd.conf" <<'EOF'
+d /var/lib/meshtasticd 0750 meshtasticd meshtasticd -
+Z /etc/meshtasticd - meshtasticd meshtasticd -
+EOF
+    pack_arch_pkg "$work/mesh-pkg" "$mesh_pkg" \
+        meshtasticd-bin 2.7.26.61-4 \
+        "Meshtastic daemon for Linux systems (with web client)." \
+        "https://download.opensuse.org/repositories/network:/Meshtastic:/beta/Debian_13" GPL-3.0-only \
+        conflict=meshtasticd conflict=meshtasticd-git provides=meshtasticd \
+        backup=etc/meshtasticd/config.yaml \
+        depend=i2c-tools depend=libgpiod depend=libinput depend=libuv \
+        depend=openssl-3 depend=sdl2-compat depend=ulfius depend=yaml-cpp08-compat
+fi
+
+# 3. libglycin-warmup.so (host cross-compile)
+glycin_so="$out/libglycin-warmup.so"
+if [[ ! -s $glycin_so || -n ${UCONSOLE_FORCE_HOST_BUILD:-} ]]; then
+    read -ra gtk_cflags <<< "$(pkg-config --cflags gtk+-3.0)"
+    read -ra gtk_libs <<< "$(pkg-config --libs gtk+-3.0)"
+    # shellcheck disable=SC2086
+    aarch64-linux-gnu-gcc $common_c_flags $common_ld_flags -shared -fPIC \
+        -o "$glycin_so.part" "$repo/scripts/sdr/glycin-warmup.c" \
+        "${gtk_cflags[@]}" "${gtk_libs[@]}" -ldl
+    mv "$glycin_so.part" "$glycin_so"
+fi
+
+# 4. direwolf (host cross-compile)
+direwolf_pkg="$out/direwolf-1.8.1-1-aarch64.pkg.tar.zst"
+if [[ ! -s $direwolf_pkg || -n ${UCONSOLE_FORCE_HOST_BUILD:-} ]]; then
+    dw_tar="$dl/direwolf-1.8.1.tar.gz"
+    download_verified \
+        "https://github.com/wb2osz/direwolf/archive/refs/tags/1.8.1.tar.gz" \
+        "$dw_tar" sha256 89d5f7992ae1e74d8cf26ec6479dde74d1f480bde950043756e875a689d065d7
+    mkdir -p "$work/dw-src" "$work/dw-pkg"
+    bsdtar -xf "$dw_tar" -C "$work/dw-src"
+    patch --directory="$work/dw-src/direwolf-1.8.1" --forward --strip=1 \
+        --input="$repo/scripts/sdr/pkgs/direwolf/icon-fix.patch"
+    cmake -S "$work/dw-src/direwolf-1.8.1" -B "$work/dw-build" \
+        -DCMAKE_TOOLCHAIN_FILE="$work/toolchain.cmake" \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$work/dw-build" -j"$jobs"
+    DESTDIR="$work/dw-pkg" cmake --install "$work/dw-build"
+    install -Dm644 "$work/dw-build/direwolf.conf" "$work/dw-pkg/etc/direwolf/direwolf.conf"
+    install -Dm644 "$repo/scripts/sdr/pkgs/direwolf/direwolf.service" \
+        "$work/dw-pkg/usr/lib/systemd/system/direwolf.service"
+    install -Dm644 "$repo/scripts/sdr/pkgs/direwolf/direwolf-kiss.service" \
+        "$work/dw-pkg/usr/lib/systemd/system/direwolf-kiss.service"
+    pack_arch_pkg "$work/dw-pkg" "$direwolf_pkg" \
+        direwolf 1.8.1-1 \
+        "Software modem/TNC and APRS encoder/decoder" \
+        "https://github.com/wb2osz/direwolf" GPL-2.0-only \
+        depend=alsa-lib depend=gpsd depend=hamlib
+fi
+
+# 5. gpredict (host cross-compile)
+gpredict_pkg="$out/gpredict-2.6-2-aarch64.pkg.tar.zst"
+if [[ ! -s $gpredict_pkg || -n ${UCONSOLE_FORCE_HOST_BUILD:-} ]]; then
+    gp_tar="$dl/gpredict-2.6.tar.bz2"
+    download_verified \
+        "https://github.com/csete/gpredict/releases/download/v2.6/gpredict-2.6.tar.bz2" \
+        "$gp_tar" sha256 f4e6967cb2eeb6d74b8e8208c90dc8f4b1c00955ae1049753ad8352c927e54a3
+    mkdir -p "$work/gp-src" "$work/gp-pkg"
+    bsdtar -xf "$gp_tar" -C "$work/gp-src"
+    (
+        cd "$work/gp-src/gpredict-2.6"
+        CC="aarch64-linux-gnu-gcc" \
+        CFLAGS="$common_c_flags" \
+        LDFLAGS="$common_ld_flags" \
+        ./configure --host=aarch64-linux-gnu --build="$(gcc -dumpmachine)" --prefix=/usr
+        make -j"$jobs"
+        make DESTDIR="$work/gp-pkg" install
+    )
+    rm -rf -- "$work/gp-pkg/usr/share/gpredict/COPYING"
+    sed -i '$ a\X-DCOP-ServiceType=none' "$work/gp-pkg/usr/share/applications/gpredict.desktop"
+    sed -i '$ a\X-KDE-SubstituteUID=false' "$work/gp-pkg/usr/share/applications/gpredict.desktop"
+    pack_arch_pkg "$work/gp-pkg" "$gpredict_pkg" \
+        gpredict 2.6-2 \
+        "Real-time satellite tracking and orbit prediction application" \
+        "http://gpredict.oz9aec.net/" GPL-2.0-only \
+        provides=gpredict conflict=gpredict \
+        depend='curl>=7.19' depend=gtk3
+fi
+
+# 6. sdrpp-git (host cross-compile)
+sdrpp_commit=ea6f755ac9f746cb05e34238ec5d69e5c5d17da8
+sdrpp_cache="$dl/sdrpp.git"
+if [[ ! -d $sdrpp_cache ]]; then
+    git clone https://github.com/AlexandreRouma/SDRPlusPlus.git "$sdrpp_cache.part"
+    mv "$sdrpp_cache.part" "$sdrpp_cache"
+fi
+git -C "$sdrpp_cache" cat-file -e "$sdrpp_commit^{commit}" 2>/dev/null || git -C "$sdrpp_cache" fetch origin
+sdrpp_ver=$(git -C "$sdrpp_cache" describe --long --tags --exclude nightly "$sdrpp_commit" | sed 's/\([^-]*-\)g/r\1/;s/-/./g')
+sdrpp_pkg="$out/sdrpp-git-${sdrpp_ver}-1-aarch64.pkg.tar.zst"
+if [[ ! -s $sdrpp_pkg || -n ${UCONSOLE_FORCE_HOST_BUILD:-} ]]; then
+    git clone "$sdrpp_cache" "$work/sdrpp"
+    git -C "$work/sdrpp" checkout --detach "$sdrpp_commit"
+    sed -i 's/\(\["Audio Sink"\] = \)"audio_sink"/\1"new_portaudio_sink"/; s/\(\["fftSize"\] = \)65536/\18192/' \
+        "$work/sdrpp/core/src/core.cpp"
+    cmake -S "$work/sdrpp" -B "$work/sdrpp-build" \
+        -DCMAKE_TOOLCHAIN_FILE="$work/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DOPT_BUILD_AIRSPYHF_SOURCE=OFF \
+        -DOPT_BUILD_SDRPLAY_SOURCE=OFF \
+        -DOPT_BUILD_BLADERF_SOURCE=ON \
+        -DOPT_BUILD_LIMESDR_SOURCE=ON \
+        -DOPT_BUILD_SOAPY_SOURCE=ON \
+        -DOPT_BUILD_AUDIO_SINK=OFF \
+        -DOPT_BUILD_NEW_PORTAUDIO_SINK=ON \
+        -DOPT_BUILD_M17_DECODER=ON \
+        -DOPT_BUILD_DISCORD_PRESENCE=OFF \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    cmake --build "$work/sdrpp-build" -j"$jobs"
+    mkdir -p "$work/sdrpp-pkg"
+    DESTDIR="$work/sdrpp-pkg" cmake --install "$work/sdrpp-build"
+    pack_arch_pkg "$work/sdrpp-pkg" "$sdrpp_pkg" \
+        sdrpp-git "${sdrpp_ver}-1" \
+        "The bloat-free SDR receiver (aarch64 build)" \
+        "https://www.sdrpp.org/" GPL-3.0-only \
+        provides=sdrpp conflict=sdrpp \
+        depend=fftw depend=glew depend=glfw depend=libvolk depend=zstd \
+        depend=rtl-sdr depend=hackrf depend=airspy depend=bladerf depend=limesuite \
+        depend=libiio depend=libad9361 depend=soapysdr depend=rtaudio depend=portaudio depend=codec2
+fi
+
+# 7. mepo (native Zig cross-compile on host + GPSD pin-updater patch)
+mepo_ver=1.3.4
+zig_ver=0.14.1
+mepo_root="$out/mepo-rootfs"
+if [[ ! -x "$mepo_root/usr/local/bin/mepo" || -n ${UCONSOLE_FORCE_HOST_BUILD:-} ]]; then
+    mepo_tar="$dl/mepo-$mepo_ver.tar.gz"
+    zig_tar="$dl/zig-x86_64-linux-$zig_ver.tar.xz"
+    download_verified \
+        "https://git.sr.ht/~mil/mepo/archive/$mepo_ver.tar.gz" \
+        "$mepo_tar" sha512 ef45de275e46c25ba4aedf6a27298c6b0ce5c751bd0680d37dca81baf86f059be05574d0655013ba405d45d958b1fef3d795050efa2db4fad6ca7f47aa577cb7
+    download_verified \
+        "https://ziglang.org/download/$zig_ver/zig-x86_64-linux-$zig_ver.tar.xz" \
+        "$zig_tar" sha256 24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+    mkdir -p "$work/mepo-src" "$work/zig" "$work/mepo-stage"
+    bsdtar -xf "$mepo_tar" -C "$work/mepo-src"
+    bsdtar -xf "$zig_tar" -C "$work/zig"
+    (
+        cd "$work/mepo-src/mepo-$mepo_ver"
+        export ZIG_GLOBAL_CACHE_DIR="$work/zig-cache"
+        DESTDIR="$work/mepo-stage" "$work/zig/zig-x86_64-linux-$zig_ver/zig" build -j"$jobs" \
+            --prefix /usr/local --search-prefix "$sysroot/usr" \
+            -Dtarget=aarch64-linux.6.15-gnu.2.41 -Dcpu=baseline -Doptimize=ReleaseSafe
+    )
+    pin_updater="$work/mepo-stage/usr/local/bin/mepo_ui_menu_user_pin_updater.sh"
+    sed -i 's|/usr/libexec/geoclue-2.0|/usr/lib/geoclue-2.0|g' "$pin_updater"
+    python3 - "$pin_updater" <<'PY'
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+text = p.read_text()
+
+replacements = [
+    (
+        'MEPO_GEOLOCATE_COORDSVIAMETHOD="coordsviageoclue"',
+        'MEPO_GEOLOCATE_COORDSVIAMETHOD="coordsviagpsd"',
+    ),
+    (
+        "coordsviagpsd() {\n  # On pmOS: sudo /etc/gpsd/device-hook \"\" ACTIVATE\n  gpspipe -w -n 10 2> /dev/null | grep -m 1 TPV | jq '.lat, .lon' | tr '\\n' ' '\n}",
+        "coordsviagpsd() {\n  timeout \"${MEPO_TIMEOUT_GPSD:-5}\" gpspipe -w 2> /dev/null |\n    jq -r --unbuffered 'select(.class == \"TPV\" and ((.mode // 0) >= 2) and .lat != null and .lon != null) | \"\\(.lat) \\(.lon)\"' |\n    head -n 1\n}",
+    ),
+    (
+        '  # Otherwise fallback to use geoclue otherwise\n  COORDS="$(coordsviageoclue)"\n  iscoords "$COORDS" && echo "coordsviageoclue $COORDS" && return 0\n\n  # If geoclue unavailable use gpsd\n  COORDS="$(coordsviagpsd)"\n  iscoords "$COORDS" && echo "coordsviagpsd $COORDS" && return 0',
+        '  # Otherwise fallback to geoclue or gpsd without retrying the primary method\n  if [ "$MEPO_GEOLOCATE_COORDSVIAMETHOD" != "coordsviageoclue" ]; then\n    COORDS="$(coordsviageoclue)"\n    iscoords "$COORDS" && echo "coordsviageoclue $COORDS" && return 0\n  fi\n\n  if [ "$MEPO_GEOLOCATE_COORDSVIAMETHOD" != "coordsviagpsd" ]; then\n    COORDS="$(coordsviagpsd)"\n    iscoords "$COORDS" && echo "coordsviagpsd $COORDS" && return 0\n  fi',
+    ),
+]
+
+for old, new in replacements:
+    assert old in text, f"Expected snippet not found in {p}: {old!r}"
+    text = text.replace(old, new, 1)
+
+p.write_text(text)
+PY
+    sh -n "$pin_updater"
+    grep -q 'MEPO_GEOLOCATE_COORDSVIAMETHOD="coordsviagpsd"' "$pin_updater"
+    grep -q 'select(.class == "TPV"' "$pin_updater"
+    install -Dm644 "$work/mepo-src/mepo-$mepo_ver/LICENSE" \
+        "$work/mepo-stage/usr/local/share/licenses/mepo/LICENSE"
+    test -s "$work/mepo-stage/usr/local/share/applications/mepo.desktop"
+    rm -rf -- "$mepo_root.part" "$mepo_root"
+    mv "$work/mepo-stage" "$mepo_root.part"
+    mv "$mepo_root.part" "$mepo_root"
+fi
+
+# 8. Host-side ARM64 binary & linkage verification (no VM boot required)
+mkdir -p "$work/verify"
+bsdtar -xf "$yaml_pkg" -C "$work/verify"
+bsdtar -xf "$mesh_pkg" -C "$work/verify"
+bsdtar -xf "$direwolf_pkg" -C "$work/verify"
+bsdtar -xf "$gpredict_pkg" -C "$work/verify"
+bsdtar -xf "$sdrpp_pkg" -C "$work/verify"
+
+verify_lib_path="$work/verify/usr/lib:$sysroot/usr/lib"
+for bin in \
+    "$mepo_root/usr/local/bin/mepo" \
+    "$work/verify/usr/bin/direwolf" \
+    "$work/verify/usr/bin/gpredict" \
+    "$work/verify/usr/bin/sdrpp" \
+    "$work/verify/usr/bin/meshtasticd" \
+    "$glycin_so"; do
+    file -b "$bin" | grep -q 'ARM aarch64'
+    if ! ld_out=$(qemu-aarch64 "$sysroot/usr/lib/ld-linux-aarch64.so.1" \
+        --library-path "$verify_lib_path" --list "$bin" 2>&1) || grep -F 'not found' <<< "$ld_out"; then
+        printf 'Unresolved ARM64 dependency in %s\n%s\n' "$bin" "$ld_out" >&2
+        exit 1
+    fi
+done
+
+qemu-aarch64 -L "$sysroot" "$mepo_root/usr/local/bin/mepo" -docmd >/dev/null
+printf 'HOST_CROSS_BUILD_OK\n'

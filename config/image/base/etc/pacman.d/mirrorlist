@@ -1,0 +1,2 @@
+Server = https://mirrors.dotsrc.org/archlinuxarm/$arch/$repo
+Server = https://mirrors.nju.edu.cn/archlinuxarm/$arch/$repo
