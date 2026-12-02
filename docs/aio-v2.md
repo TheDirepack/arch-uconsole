@@ -1,39 +1,59 @@
 # AIO V2 expansion board on Arch
 
 Setup for the HackerGadgets / OpenSourceSDRLab uConsole AIO V2 (RTL-SDR, LoRa,
-GPS, RTC, USB hub) on Arch Linux ARM. Verified working on a CM4.
+GPS, RTC, USB hub) on Arch Linux ARM, verified on a CM4.
+
+> [!NOTE]
+> The CM4 Core, Plasma Bigscreen, and Niri + Dux images already configure the
+> `/boot/config.txt` AIO V2 overlays, `aiov2_ctl`, non-root `gpio`/`uucp`/`rtlsdr`
+> access, `aio-rtc-fix.service`, `bt-set-address.service`, `gpsd`, `chrony`, and
+> `aio-run`/`sdr-launch` with `aio-reap.timer`. On a prebuilt image, you only
+> need to [set the RTC](#set-the-clock) once (or let `chrony` `rtcsync` write it
+> after acquiring network or GPS time) and optionally adjust boot rail defaults.
+
+---
 
 ## What works, and what does not
 
 | Function | CM4 status |
-|---|---|
-| RTL-SDR | Works. Enumerates as `RTL2838`, R820T tuner, zero sample loss |
-| GPS | Works. NMEA on `/dev/ttyS0` at 9600 baud |
-| LoRa (SX1262) | Rail powers, SPI1 exposed at `/dev/spidev1.0` |
-| RTC (PCF85063A) | Works. Keeps time with no network |
+| --- | --- |
+| RTL-SDR | Works; enumerates as `RTL2838`, R820T tuner, zero sample loss |
+| GPS | Works; NMEA on `/dev/ttyS0` at 9600 baud |
+| LoRa (SX1262) | Rail powers; SPI1 exposed at `/dev/spidev1.0` |
+| RTC (PCF85063A) | Works; keeps time with no network |
 | USB hub | Works |
-| RJ45 Ethernet | **Does not work.** Needs the separate CM5 upgrade kit |
-| USB 3.0 speeds | **Not available.** Falls back to USB 2.0 |
+| RJ45 Ethernet | **Does not work** on CM4; requires the separate CM5 upgrade kit |
+| USB 3.0 speeds | **Not available** on CM4; falls back to USB 2.0 |
 
-The Ethernet limitation is hardware, not driver. It applies on any distro.
+The Ethernet limitation is hardware, not driver, and applies on every distro.
 
-## Everything is off at boot
+---
 
-The board's radios are GPIO-gated and unpowered until you switch them on:
+## GPIO power rails
+
+All four radios/hub rails are GPIO-gated and unpowered at boot unless enabled:
 
 | Feature | GPIO |
-|---|---|
-| SDR | 7 |
-| LoRa | 16 |
-| USB | 23 |
-| GPS | 27 |
+| --- | --- |
+| `SDR` | 7 |
+| `LORA` | 16 |
+| `USB` | 23 |
+| `GPS` | 27 |
 
-On CM5 the SDR pin is driven high at boot; on CM4 you raise it yourself.
+On CM5, the SDR pin is driven high at boot; on CM4, you raise it in software.
+
+> [!NOTE]
+> GPIO7 is `SPI4_SCLK` under the uConsole overlay before `aiov2_ctl` reclaims it
+> as an output. Nothing broke in testing, but keep this in mind if you use
+> `/dev/spidev4.0`.
+
+---
 
 ## Boot overlays
 
-Add to the `[cm4]` section of `/boot/config.txt`. Back it up first — a bad
-`config.txt` is a black screen.
+Add to the `[cm4]` section of `/boot/config.txt` (matching
+[`config/config.txt.reference`](../config/config.txt.reference)). Back up
+`config.txt` first — a malformed config prevents boot.
 
 ```ini
 # --- AIO V2 expansion board ---
@@ -42,86 +62,117 @@ dtoverlay=i2c-rtc,pcf85063a
 dtoverlay=spi1-1cs
 ```
 
-`spi1-1cs` puts chip select on GPIO18, which leaves GPIO16 free as the LoRa
-power-enable line. Reboot, then confirm you have `/dev/i2c-1`, `/dev/rtc0` and
-`/dev/spidev1.0`.
+`spi1-1cs` puts chip select on GPIO18, leaving GPIO16 free for the LoRa
+power-enable line. After rebooting, confirm `/dev/i2c-1`, `/dev/rtc0`, and
+`/dev/spidev1.0` exist.
 
-Note that GPIO7 is `SPI4_SCLK` under the uConsole overlay before the AIO tool
-reclaims it as an output. Nothing appeared to break in testing, but be aware if
-you use `/dev/spidev4.0`.
+---
 
 ## Tools
 
 ```bash
 sudo pacman -S --needed rtl-sdr soapysdr soapyrtlsdr gpsd i2c-tools \
-                        libgpiod raspberrypi-utils python-pyserial minicom usbutils
+  libgpiod raspberrypi-utils python-pyserial minicom usbutils
 ```
 
-`raspberrypi-utils` provides `pinctrl`, which the vendor control tool shells out to.
+`raspberrypi-utils` provides `pinctrl`, which `aiov2_ctl` calls under the hood.
 
-## Control tool
+---
+
+## Control tool (`aiov2_ctl`)
+
+For manual installs:
 
 ```bash
 git clone https://github.com/hackergadgets/aiov2_ctl.git
 cd aiov2_ctl
-sudo mkdir -p /etc/bash_completion.d      # Arch lacks this; the installer hard-codes it
+sudo mkdir -p /etc/bash_completion.d      # Arch lacks this directory; the installer hard-codes it
 sudo python3 ./aiov2_ctl.py --install
 ```
 
-Without that `mkdir` the installer dies partway through with a `FileNotFoundError`
-after already placing the binary, leaving the systemd boot service uninstalled.
+Without creating `/etc/bash_completion.d` first, the installer exits partway
+through with `FileNotFoundError` after placing the binary, leaving the systemd
+boot service uninstalled.
 
-Feature names are **uppercase** (`GPS`, `LORA`, `SDR`, `USB`). The tool's own
-`--help` cannot show them: it prints an unformatted f-string placeholder. Lowercase
-names are accepted silently and do nothing.
+Feature names must be **uppercase** (`GPS`, `LORA`, `SDR`, `USB`). Lowercase
+names are accepted silently and do nothing, and the upstream `--help` prints an
+unformatted placeholder.
 
 ```bash
 sudo aiov2_ctl SDR on
-sudo aiov2_ctl --status          # needs root to read pin state
+sudo aiov2_ctl --status          # needs root or gpio group access to read pin state
 ```
 
-Without root, `--status` reports boot defaults rather than reality, so it will tell
-you rails are off when they are on.
+Without GPIO device access, `--status` reports boot defaults rather than the
+live pin state.
+
+---
 
 ## Boot defaults
 
-Leaving all four rails powered costs meaningful battery. A reasonable default is
-the USB hub on and the radios off:
+Leaving all four rails powered consumes noticeable battery. A sensible default
+is USB on and the radios off (or controlled per app via
+[`aio-run`](../scripts/sdr/aio-run)):
 
 ```bash
 sudo aiov2_ctl --boot-rail USB on
-for f in GPS LORA SDR; do sudo aiov2_ctl --boot-rail $f off; done
+for f in GPS LORA SDR; do sudo aiov2_ctl --boot-rail "$f" off; done
 ```
+
+---
 
 ## Set the clock
 
-Do this once. It fixes the wrong-clock problem that otherwise breaks TLS and
-pacman on every boot.
+Initialize `/dev/rtc0` once so the clock remains valid across offline boots:
 
 ```bash
 sudo hwclock -w --rtc=/dev/rtc0
 sudo hwclock -r --rtc=/dev/rtc0
 ```
 
-A first read before writing reports `Power loss detected, invalid time`, which is
-normal on a clock that has never been set.
+A first read before writing reports `Power loss detected, invalid time`, which
+is normal on a fresh RTC. If `/dev/rtc0` is intermittently missing at boot due to
+probe timing, install [`aio-rtc-fix`](aio-sdr-fixes.md#rtc-probe-race-at-boot).
 
-## Verifying
+---
+
+## GPSD and chrony time sync
+
+The fork's images configure `gpsd` ([`config/aio-v2/gpsd`](../config/aio-v2/gpsd))
+and `chrony` ([`config/aio-v2/chrony.conf`](../config/aio-v2/chrony.conf)) to
+replace `systemd-timesyncd`:
+
+- `gpsd` runs with `DEVICES="/dev/ttyS0"`, `USBAUTO="true"`, and
+  `GPSD_OPTIONS="-n"` so it polls GPS immediately without waiting for a client.
+- `chrony` uses online NTP pools (`pool.ntp.org iburst`) when connected, falls
+  back to offline GPS time via `refclock SHM 0 refid GPS` when disconnected,
+  steps large offsets (`makestep 1.0 -1`), and syncs `/dev/rtc0` via `rtcsync`.
+
+---
+
+## Verifying hardware
 
 ```bash
-rtl_test                                   # SDR
-sudo stty -F /dev/ttyS0 9600 raw -echo     # GPS
+rtl_test                                   # SDR (with SDR rail on)
+sudo stty -F /dev/ttyS0 9600 raw -echo     # GPS (with GPS rail on)
 sudo timeout 5 cat /dev/ttyS0
 ```
 
-The GPS streams NMEA immediately and reports satellites in view long before it
-gets a position fix. `$GNGGA` with empty coordinates plus `$GPGSV` lines listing
-satellites means the receiver is working and just needs sky.
+The GPS streams NMEA immediately and reports satellites in view before getting a
+3D fix (`$GNGGA` with empty coordinates plus `$GPGSV` satellite lines means the
+receiver is working and just needs clear sky).
+
+---
 
 ## Non-root access
 
+Add your user to `uucp` (serial ports) and `rtlsdr` (RTL-SDR USB):
+
 ```bash
-sudo usermod -aG uucp,rtlsdr alarm
+sudo usermod -aG uucp,rtlsdr "$USER"
 ```
 
-There is no `gpio` group on Arch, so `pinctrl` still needs sudo.
+Arch Linux ARM does not ship a `gpio` group by default, so `pinctrl` and
+`aiov2_ctl` need `sudo` unless you create the `gpio` group and install
+[`config/aio-v2/60-gpio.rules`](../config/aio-v2/60-gpio.rules) (see
+[GPIO access without root](aio-sdr-fixes.md#2-gpio-access-without-root)).

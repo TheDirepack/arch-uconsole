@@ -1,39 +1,60 @@
 # SteamOS aarch64 package repositories
 
-The setup enables Valve’s Holo Core aarch64 preview in the system pacman
-configuration as `steam-core` and `steam-extra`. The repositories
-use Valve’s [`mash-20251118.3` snapshot](https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/).
+[`scripts/install-steamos-repos.sh`](../scripts/install-steamos-repos.sh) enables
+Valve's Holo Core aarch64 preview in `/etc/pacman.conf` as `steam-core` and
+`steam-extra`, pinned to Valve's
+[`mash-20251118.3` snapshot](https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/).
 
-Upstream Arch Linux targets x86-64. The community-maintained uConsole image
-uses the separate Arch Linux ARM port. Valve’s preview repositories supply
-additional packages for this setup. [Arch Linux](https://archlinux.org/about/),
-[Arch Linux ARM](https://archlinuxarm.org/about)
+> [!NOTE]
+> All three CM4 images built by this repository (`core`, `plasma-bigscreen`,
+> and `niri-dux`) already preinstall and enable `steam-core`, `steam-extra`,
+> and `steamos-repos.timer`.
 
-On an existing Arch Linux ARM installation, run the setup from this checkout.
+## Manual installation
+
+On an existing Arch Linux ARM installation, run from a checkout of this
+repository:
 
 ```bash
 sudo ./scripts/install-steamos-repos.sh
 sudo pacman -Syu
 ```
 
-Use `pacman -Sl steam-core` or `pacman -Sl steam-extra` to list the packages.
-Select a SteamOS package by qualifying its name, for example
-`sudo pacman -S steam-extra/gamescope`. Valve’s builds may require a runtime
-different from the one on Arch Linux ARM, so check the proposed transaction
-before installing.
+This installs:
 
-Valve publishes the databases under `core` and `extra`. The setup fetches them
-under the `steam-` aliases locally, and pacman downloads packages from Valve
-directly. A daily systemd timer refreshes the mirrored databases. To refresh
-immediately, run `sudo systemctl start steamos-repos.service` and then
-`sudo pacman -Syu`.
+- `/etc/pacman.d/steamos-aarch64.conf` (included at the bottom of
+  `/etc/pacman.conf`)
+- `/usr/local/libexec/refresh-steamos-repos`
+- `steamos-repos.service` and `steamos-repos.timer` (daily refresh)
 
-Regular installs, dependency resolution, and system upgrades use the existing
-Arch Linux ARM and uConsole sources. Hyprland continues to use the
-[aarch64 Arch Linux ARM package](https://archlinuxarm.org/packages/aarch64/hyprland)
-or the existing Omarchy repository, depending on your system configuration.
+## Usage
 
-Valve’s preview includes unsigned packages. Signatures are optional for these
-two repositories, and pacman checks package hashes against the databases fetched
-from Valve over HTTPS. The Steam client and Steam Frame interface are
-distributed separately.
+[`config/steamos-aarch64-pacman.conf`](../config/steamos-aarch64-pacman.conf)
+configures both repositories with `Usage = Sync Search`. Normal `pacman -S`
+installs and `pacman -Syu` upgrades continue to resolve against the standard
+Arch Linux ARM repositories unless you explicitly qualify a SteamOS repository:
+
+```bash
+pacman -Sl steam-core
+pacman -Sl steam-extra
+sudo pacman -S steam-extra/gamescope
+```
+
+Valve's builds may target library versions different from Arch Linux ARM, so
+review the proposed transaction before confirming.
+
+## Database refresh & signing
+
+Valve publishes databases under `core` and `extra`. `refresh-steamos-repos`
+fetches them over HTTPS into `/var/lib/steamos-repos/{core,extra}` as
+`steam-core.*` and `steam-extra.*`, while pacman downloads packages directly from
+Valve's `CacheServer`. To force a refresh manually:
+
+```bash
+sudo systemctl start steamos-repos.service
+sudo pacman -Syu
+```
+
+Valve's preview includes unsigned packages (`SigLevel = Optional TrustedOnly`),
+and pacman verifies package hashes against the databases fetched over HTTPS. The
+Steam client and Steam Frame interface are distributed separately.
