@@ -614,10 +614,11 @@ SCRIPT
 )
 
 patch_boot_config() (
-    local card=$1 tmp_cfg=""
-    trap '[[ -n ${tmp_cfg:-} ]] && rm -f -- "$tmp_cfg"' EXIT
-    tmp_cfg=$(mktemp "$work_root/config.XXXXXX.txt")
-    mcopy -o -i "$card@@1048576" ::config.txt "$tmp_cfg"
+    local card=$1 tmp_dir="" tmp_cfg=""
+    trap '[[ -n ${tmp_dir:-} ]] && rm -rf -- "$tmp_dir"' EXIT
+    tmp_dir=$(mktemp -d "$work_root/config.XXXXXX")
+    tmp_cfg="$tmp_dir/config.txt"
+    mcopy -o -i "$card@@1048576" ::config.txt "$tmp_cfg" < /dev/null
     sed -i 's/^dtoverlay=clockworkpi-uconsole$/dtoverlay=clockworkpi-uconsole-cm4/' "$tmp_cfg"
     if ! grep -Fxq 'dtoverlay=i2c-rtc,pcf85063a' "$tmp_cfg"; then
         sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtparam=i2c_arm=on\ndtoverlay=i2c-rtc,pcf85063a' "$tmp_cfg"
@@ -626,7 +627,7 @@ patch_boot_config() (
         sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtoverlay=spi1-1cs' "$tmp_cfg"
     fi
     sed -i 's/^# gpio=11=op,dh$/gpio=11=op,dh/' "$tmp_cfg"
-    mcopy -o -i "$card@@1048576" "$tmp_cfg" ::config.txt
+    mcopy -o -i "$card@@1048576" "$tmp_cfg" ::config.txt < /dev/null
 )
 
 run_guest() (
