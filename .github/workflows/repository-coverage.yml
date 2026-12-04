@@ -1,0 +1,32 @@
+name: Native repository coverage
+on:
+  pull_request:
+    paths:
+      - 'scripts/audit-package-repos.py'
+      - 'scripts/test-audit-package-repos.py'
+      - '.github/workflows/repository-coverage.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coverage:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test package database parsing and coverage
+        run: python3 scripts/test-audit-package-repos.py
+      - name: Compare package databases
+        run: python3 scripts/audit-package-repos.py --output repository-coverage.md
+      - name: Report coverage
+        if: always()
+        run: |
+          if test -f repository-coverage.md; then cat repository-coverage.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repository-coverage
+          path: repository-coverage.md
+          if-no-files-found: ignore

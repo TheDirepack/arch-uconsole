@@ -62,3 +62,5 @@ sudo pacman -Syu
 Valve's preview includes unsigned packages (`SigLevel = Optional TrustedOnly`),
 and pacman verifies package hashes against the databases fetched over HTTPS. The
 Steam client and Steam Frame interface are distributed separately.
+
+For additional native sources, see [Supplemental pacman repositories](supplemental-repositories.md).
