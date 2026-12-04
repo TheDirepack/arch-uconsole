@@ -61,11 +61,12 @@ service, keybinding, and host-builder details.
    display overlay, `zram`, `keyd` (`Left Alt` -> `Super`), AIO V2 overlays and
    services, `chrony` + `gpsd`, and `steam-core`/`steam-extra` are already
    configured.
-   - The `root` account is locked, SSH is disabled by default, and `alarm` has
-     `sudo` access with an expired initial password (`alarm`).
-   - On desktop images, press `Ctrl+Right Alt+F2` at the login screen to switch
-     to VT2, sign in as `alarm` / `alarm`, set a new password, then run
-     `sudo chvt 1` to return to the graphical login.
+   - Choose your language, regional formats, timezone, hostname, username,
+     and password in the first-boot setup. The new account inherits the
+     stock shell, sudo and hardware permissions, and image desktop defaults.
+   - Connect to Wi-Fi during setup or later. Repository databases and keyrings
+     refresh automatically after the first connection. There are no default
+     login credentials; root is locked and SSH is disabled by default.
 
 Full instructions, 64 GB+ card expansion, and Niri keybindings are in
 [First boot](docs/desktop-images.md#first-boot).

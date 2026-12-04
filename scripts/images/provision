@@ -250,6 +250,19 @@ if [[ $profile != base ]]; then
         echo 'Stock account present; rebuild Core.' >&2
         exit 1
     fi
+    # Verify the shared setup and first-online components in each final image.
+    for command in systemd-firstboot useradd passwd nmtui nm-online; do
+        command -v "$command" >/dev/null
+    done
+    test -s /usr/share/uconsole/user-defaults/groups
+    test -x "$(cat /usr/share/uconsole/user-defaults/shell)"
+    while IFS= read -r group; do
+        getent group "$group" >/dev/null
+    done < /usr/share/uconsole/user-defaults/groups
+    test -x /usr/local/libexec/uconsole-first-boot
+    test -x /usr/local/libexec/uconsole-first-online-repos
+    test -x /etc/NetworkManager/dispatcher.d/90-uconsole-first-online-repos
+    test -L /etc/systemd/system/timers.target.wants/uconsole-first-online-repos.timer
     test -L /etc/systemd/system/multi-user.target.wants/uconsole-first-boot.service
     test -s /etc/systemd/system/systemd-firstboot.service.d/10-uconsole.conf
     # All profiles are fresh images. Desktop package hooks must not

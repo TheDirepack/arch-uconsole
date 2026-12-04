@@ -68,6 +68,10 @@ printf 'alice\ny\n' | TEST_PASSWD_FAIL=1 TEST_WIFI_FAIL=1 bash "$work/wizard"
 [[ $(grep -c '^passwd alice$' "$TEST_LOG") == 2 ]]
 grep -Fxq 'nmtui connect' "$TEST_LOG"
 reset
+printf 'wifiuser\n\n' | bash "$work/wizard"
+[[ -e "$marker" && $(cat "$TEST_ACCOUNT") == wifiuser ]]
+grep -Fxq 'nmtui connect' "$TEST_LOG"
+reset
 printf 'bob\n' > "$STATE_DIRECTORY/first-boot-setup.account"
 printf 'bob\n' > "$TEST_ACCOUNT"
 touch "$TEST_PASSWORD"

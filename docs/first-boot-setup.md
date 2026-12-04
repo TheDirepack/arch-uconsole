@@ -24,9 +24,9 @@ can be resumed without replacing an existing password. Wi-Fi is optional
 and can be configured later.
 
 The separate first-online service refreshes repository databases
-and keyrings automatically when NetworkManager connects. This PR is based
-on the extended repositories PR #23, so both features are tested together. The wizard does
-not install packages, change repositories, or upgrade the system.
+and keyrings automatically when NetworkManager connects. The wizard does
+not install application packages, change repositories, or upgrade the system.
+Run `sudo pacman -Syu` before installing additional packages.
 
 ## Reuse decision
 

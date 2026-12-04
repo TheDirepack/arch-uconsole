@@ -124,8 +124,11 @@ speaker amplifier `gpio=11=op,dh`). The root filesystem fills the 28 GiB image.
    See [first-boot setup](first-boot-setup.md).
 
 4. **Network, SSH, and time:**
-   - Connect to Wi-Fi from the desktop or with `nmcli device wifi connect "SSID" --ask`.
-   - SSH is disabled by default; enable it after changing your password if
+   - If you skipped Wi-Fi setup, connect from the desktop or with
+     `nmcli device wifi connect "SSID" --ask`.
+   - The first connection automatically refreshes repository databases and
+     keyrings. Use `sudo pacman -Syu` before installing additional packages.
+   - SSH is disabled by default; enable it after account setup if
      needed with `sudo systemctl enable --now sshd`.
    - `chronyd` syncs time automatically over NTP when online and falls back to
      `gpsd` shared memory (`SHM 0`) when offline.
