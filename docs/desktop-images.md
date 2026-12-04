@@ -116,15 +116,20 @@ speaker amplifier `gpio=11=op,dh`). The root filesystem fills the 28 GiB image.
    [expand the root partition and filesystem](manual-install.md#step-4-expand-the-filesystem)
    after first boot.
 
-3. **Set a new password on first boot:**
-   - The `root` account is locked (`passwd -l root`), and the initial password
-     for `alarm` (`alarm`) is expired so you are prompted to change it on first
-     login. `alarm` is in `wheel` with `sudo` enabled.
-   - On **Plasma Bigscreen** and **Niri + Dux**, press `Ctrl+Right Alt+F2` at
-     the graphical login to switch to VT2, sign in as `alarm` with password
-     `alarm`, complete the password change, and run `sudo chvt 1` to return to
-     the graphical login.
-   - On **Core**, sign in directly on the console.
+3. **Complete first-boot setup:** All three images show a keyboard-friendly
+   console setup before the normal login. Choose a new password for `alarm`,
+   optionally set your timezone, and optionally connect to Wi-Fi. You can
+   skip the optional steps or quit and resume on a later boot.
+   - The `root` account remains locked. Setup uses native `passwd` and
+     NetworkManager; it does not enable root autologin, open a root shell, or
+     store passwords itself.
+   - If setup is interrupted, the original expired-password policy remains
+     active. On the desktop images, use `Ctrl+Right Alt+F2` to reach a console
+     login if the graphical greeter cannot handle the expired password.
+     Sign in as `alarm` with the initial password `alarm`, change it, and
+     run `sudo chvt 1` to return to the greeter.
+   - See [first-boot setup](first-boot-setup.md) for resume, offline operation
+     and troubleshooting.
 
 4. **Network, SSH, and time:**
    - Connect to Wi-Fi from the desktop or with `nmcli device wifi connect "SSID" --ask`.

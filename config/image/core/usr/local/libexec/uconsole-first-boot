@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# First-boot configuration of an already installed system, not an installer.
+set -euo pipefail
+umask 077
+if (( EUID != 0 )); then
+    echo 'Run with sudo from an authenticated local terminal.' >&2
+    exit 1
+fi
+
+state=${STATE_DIRECTORY:-/var/lib/uconsole}
+done_file="$state/first-boot-setup.done"
+mkdir -p "$state"
+exec 9>"$state/first-boot-setup.lock"
+flock -n 9 || { echo 'Setup is already running.' >&2; exit 1; }
+[[ ! -e "$done_file" ]] || exit 0
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# A fresh image's alarm password is expired by provisioning. Query only
+# whether a usable password has been set, never print or store its hash.
+password_ready() {
+    getent shadow alarm | awk -F: '
+        $2 != "" && $2 !~ /^[!*]/ && $3 ~ /^[0-9]+$/ && $3 > 0 { ok = 1 }
+        END { exit !ok }
+    '
+}
+
+# A skipped optional step is an explicit choice. Quit/EOF leaves it pending
+# so the user can resume on a later boot. No shell escape or password input
+# handling is implemented here; native passwd and NetworkManager own those.
+ask() {
+    local reply
+    while true; do
+        printf '%s [Y/s=skip/q=quit]: ' "$1"
+        IFS= read -r reply || exit 0
+        case $reply in
+            ''|y|Y|yes|YES) return 0 ;;
+            s|S|n|N|skip|no) return 1 ;;
+            q|Q|quit) exit 0 ;;
+            *) printf 'Choose Y, s or q.\n' ;;
+        esac
+    done
+}
+
+printf '\n=== uConsole first-boot setup ===\n'
+printf 'Set up this installed image. Optional steps work offline or can be skipped.\n\n'
+
+if ! password_ready; then
+    printf '1. Choose a new password for alarm (required; input is hidden).\n'
+    passwd alarm
+    password_ready || { echo 'Password is still unset or expired.' >&2; exit 1; }
+else
+    printf '1. Account password already configured.\n'
+fi
+
+if [[ ! -e "$state/first-boot-setup.timezone" ]]; then
+    printf '\n2. Timezone\n'
+    if ask 'Select a timezone'; then
+        zone=$(tzselect)
+        [[ -n $zone ]]
+        timedatectl set-timezone "$zone"
+    fi
+    touch "$state/first-boot-setup.timezone"
+fi
+
+if [[ ! -e "$state/first-boot-setup.network" ]]; then
+    printf '\n3. Network\n'
+    if nm-online -q -t 3; then
+        echo 'NetworkManager already has a connection.'
+    elif ask 'Connect to Wi-Fi now'; then
+        nmtui connect
+        if ! nm-online -q -t 5; then
+            echo 'No active connection. You can resume setup on the next boot or skip this step.' >&2
+            exit 1
+        fi
+    fi
+    touch "$state/first-boot-setup.network"
+fi
+
+printf '\nSetup complete. Log in as alarm with your new password.\n'
+printf 'Repositories are configured by the image. Use normal pacman -Syu for system updates.\n'
+printf 'Security tools and hardware settings can be configured after login.\n'
+# A completion marker is created only after all required and optional
+# steps have completed or been explicitly skipped.
+touch "$done_file"

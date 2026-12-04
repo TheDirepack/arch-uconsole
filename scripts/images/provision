@@ -156,6 +156,13 @@ elif [[ $profile == core ]]; then
            && -e /etc/systemd/system/multi-user.target.wants/gpsd.service ) ]]; then
         systemctl --root=/ enable chronyd.service gpsd.socket gpsd.service
     fi
+    # Fresh-image setup runs on the device before the normal login screen.
+    # The native password expiry remains a fallback if setup is interrupted.
+    test -x /usr/local/libexec/uconsole-first-boot
+    for command in passwd getent tzselect timedatectl nmtui nm-online flock; do
+        command -v "$command" >/dev/null
+    done
+    systemctl --root=/ enable uconsole-first-boot.service
     default_target=$(readlink /etc/systemd/system/default.target 2>/dev/null || true)
     if [[ $default_target != */multi-user.target || ! -e /etc/systemd/system/default.target ]]; then
         systemctl --root=/ set-default multi-user.target
