@@ -162,6 +162,9 @@ elif [[ $profile == core ]]; then
         install -Dm644 "$payload/aio-v2/chrony.conf" /etc/chrony.conf
     fi
     step_log "core: systemd services"
+    # Only enable the timer in the offline image; actual refresh begins on
+    # the device after a NetworkManager connection, never during provisioning.
+    systemctl --root=/ enable uconsole-first-online-repos.timer
     # NetworkManager handles Wi-Fi; chrony handles both online NTP and offline GPSD time sync.
     systemctl --root=/ disable systemd-networkd.service systemd-networkd.socket \
         systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket \

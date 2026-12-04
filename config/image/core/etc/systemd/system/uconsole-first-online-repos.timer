@@ -1,0 +1,12 @@
+[Unit]
+Description=Retry initial repository refresh until successful
+ConditionPathExists=!/var/lib/uconsole/first-online-repos.done
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=uconsole-first-online-repos.service
+
+[Install]
+WantedBy=timers.target

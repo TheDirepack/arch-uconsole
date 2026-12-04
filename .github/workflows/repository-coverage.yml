@@ -6,6 +6,10 @@ on:
       - 'scripts/test-audit-package-repos.py'
       - '.github/workflows/repository-coverage.yml'
       - 'scripts/install-supplemental-repos.sh'
+      - 'scripts/test-first-online-repos.sh'
+      - 'config/image/core/usr/local/libexec/uconsole-first-online-repos'
+      - 'config/image/core/etc/NetworkManager/dispatcher.d/**'
+      - 'config/image/core/etc/systemd/system/uconsole-first-online-repos.*'
       - 'config/image/core/etc/pacman.d/uconsole-repos/**'
   workflow_dispatch:
 permissions:
@@ -20,6 +24,8 @@ jobs:
           persist-credentials: false
       - name: Test package database parsing and coverage
         run: python3 scripts/test-audit-package-repos.py
+      - name: Test first-online refresh and retry behavior
+        run: bash scripts/test-first-online-repos.sh
       - name: Verify upstream keyring staging
         run: |
           bash -n scripts/install-supplemental-repos.sh

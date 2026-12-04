@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh pacman databases and keyrings on first network connection
+After=NetworkManager.service chronyd.service
+ConditionPathExists=!/var/lib/uconsole/first-online-repos.done
+
+[Service]
+Type=oneshot
+StateDirectory=uconsole
+ExecStart=/usr/local/libexec/uconsole-first-online-repos
+TimeoutStartSec=15min

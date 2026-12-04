@@ -33,6 +33,32 @@ Upstream keyring sources: [Arch Linux CN](https://github.com/archlinuxcn/archlin
 
 The fragments are in /etc/pacman.d/uconsole-repos/. Remove the corresponding Include line to disable a repository. Existing installed packages remain installed; review their update/replacement path. See [SteamOS](steamos-aarch64.md) for its existing pinned mirror and signing policy.
 
+## First network connection
+
+Fresh images automatically refresh the enabled pacman database snapshot and update
+the Arch Linux ARM, Arch Linux CN, Arch4edu and BlackArch keyring packages after
+NetworkManager connects (Wi-Fi or wired). The existing SteamOS mirror refresh
+runs first if either SteamOS repository is configured; it retains its pinned
+snapshot URL. The first refresh uses current repository databases, not the frozen
+build-time versions.
+
+The NetworkManager dispatcher starts a systemd oneshot without blocking network
+setup; a five-minute retry timer also handles offline boots, temporary mirror
+errors, clock synchronization delays and a busy pacman database. The service
+records completion in `/var/lib/uconsole/first-online-repos.done` only after
+pacman succeeds. It respects disabled repositories and does not reset the marker
+on ordinary reboots.
+
+This is the normal keyring-only bootstrap, not an unattended system upgrade.
+Run `sudo pacman -Syu` before installing other software: Arch does not support
+general partial upgrades. The image's installed software versions remain
+unchanged until a normal upgrade.
+
+Inspect progress with `journalctl -u uconsole-first-online-repos.service`.
+To retry manually, run `sudo systemctl start uconsole-first-online-repos.service`
+before successful completion. No new package manager or persistent polling
+daemon is required.
+
 ## Image build integration
 
 The existing host prefetcher reads the same configuration fragments, includes all five supplemental DBs (two SteamOS, three new) in its frozen snapshot, and resolves missing packages using normal repository order. The base image retains its original repositories until the core stage has initialized the target keyrings. Core provisioning stages the verified keys and configuration before its pacman transactions, then installs the three upstream keyring packages. Both desktops inherit them. Native guest pacman remains the authoritative dependency/signature checker; the host prefetcher is only a cache/staging optimization. No change to the custom CM4 sysroot compiler package selection.
