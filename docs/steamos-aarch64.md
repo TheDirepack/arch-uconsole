@@ -30,13 +30,17 @@ This installs:
 ## Usage
 
 [`config/steamos-aarch64-pacman.conf`](../config/steamos-aarch64-pacman.conf)
-configures both repositories with `Usage = Sync Search`. Normal `pacman -S`
-installs and `pacman -Syu` upgrades continue to resolve against the standard
-Arch Linux ARM repositories unless you explicitly qualify a SteamOS repository:
+configures both repositories with `Usage = Sync Search Install`. New images
+and manual installations can install SteamOS packages by name using normal
+`pacman -S` commands. The include remains after the standard Arch Linux ARM
+repositories, so Arch packages take priority when names overlap. SteamOS
+repositories are excluded from automatic `pacman -Syu` upgrade selection;
+explicitly qualify a repository when you want its version of a package:
 
 ```bash
 pacman -Sl steam-core
 pacman -Sl steam-extra
+sudo pacman -S gamescope
 sudo pacman -S steam-extra/gamescope
 ```
 
