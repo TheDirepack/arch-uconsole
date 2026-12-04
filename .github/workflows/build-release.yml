@@ -9,12 +9,6 @@ on:
       - 'config/**'
       - '.github/workflows/build-release.yml'
   workflow_dispatch:
-    inputs:
-      architecture:
-        description: Build host architecture (output is always ARM64)
-        type: choice
-        options: [arm64, x86_64]
-        default: arm64
 
 permissions:
   contents: read
@@ -25,30 +19,19 @@ concurrency:
 
 jobs:
   preflight:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
-    outputs:
-      runner: ${{ steps.target.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select host and validate release target
-        id: target
+      - name: Validate release target
         env:
-          ARCH: ${{ inputs.architecture || 'arm64' }}
-          ARM_RUNNER: ${{ vars.IMAGE_BUILD_ARM_RUNNER || 'ubuntu-26.04-arm' }}
-          X86_RUNNER: ${{ vars.IMAGE_BUILD_X86_RUNNER || 'ubuntu-26.04' }}
           REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          case "$ARCH" in
-            arm64) echo "runner=$ARM_RUNNER" >> "$GITHUB_OUTPUT" ;;
-            x86_64) echo "runner=$X86_RUNNER" >> "$GITHUB_OUTPUT" ;;
-            *) exit 1 ;;
-          esac
           if [[ "$REF_TYPE" == tag ]]; then
             [[ "$TAG" == v* ]]
             git merge-base --is-ancestor HEAD origin/main
@@ -63,15 +46,17 @@ jobs:
           bash scripts/test-release-assets.sh
 
   packages:
-    if: github.event_name != 'pull_request'
     needs: preflight
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash scripts/install-ci-dependencies.sh packages
+      - name: Install native ARM64 build dependencies
+        run: |
+          test "$(uname -m)" = aarch64
+          bash scripts/install-ci-dependencies.sh packages
       - name: Freeze repository databases and build packages and wheels
         run: |
           set -euo pipefail
@@ -106,8 +91,8 @@ jobs:
           retention-days: 3
 
   core:
-    needs: [preflight, packages]
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    needs: packages
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 360
     env:
       UCONSOLE_DISPOSABLE_BUILD: '1'
@@ -157,8 +142,8 @@ jobs:
           retention-days: 14
 
   desktops:
-    needs: [preflight, core]
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    needs: core
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -214,7 +199,7 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     needs: [core, desktops]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
     permissions:
       contents: write
