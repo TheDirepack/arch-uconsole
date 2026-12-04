@@ -20,9 +20,13 @@ trap 'exit 143' TERM HUP
 # normal login remains ordered after the service; a failed password prompt
 # must not strand an image that has no login account.
 if [[ ${1:-} == --boot ]]; then
+    # Ctrl+C may cancel the inner prompt but must not terminate the boot
+    # wrapper before the mandatory account exists. TERM still stops it.
+    trap ':' INT
     # Release the wrapper's lock; the inner wizard owns it.
     flock -u 9
     while true; do
+        rm -f -- "$state/first-boot-setup.login-ready"
         if "$0"; then
             # Normal optional skip/quit is allowed only after account creation.
             exit 0

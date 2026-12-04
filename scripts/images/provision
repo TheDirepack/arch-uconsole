@@ -244,6 +244,20 @@ else
 fi
 
 if [[ $profile != base ]]; then
+    # Guard --reuse-core against an older image with a pre-created account.
+    test -x /usr/local/libexec/uconsole-first-boot
+    test -s /usr/share/uconsole/user-defaults/groups
+    test -s /usr/share/uconsole/user-defaults/shell
+    test -L /etc/systemd/system/multi-user.target.wants/uconsole-first-boot.service
+    if getent passwd alarm >/dev/null; then
+        echo 'Stock account present in stale image checkpoint; rebuild Core.' >&2
+        exit 1
+    fi
+    if [[ $profile == niri-dux ]]; then
+        test -s /etc/skel/.config/niri/config.kdl
+        test -s /etc/skel/.config/mimeapps.list
+        test -s /etc/skel/.local/share/dbus-1/services/org.freedesktop.secrets.service
+    fi
     pacman -Q > /etc/uconsole-image-packages.txt
     if [[ ! -s /etc/uconsole-image-profile ]] || [[ $(< /etc/uconsole-image-profile) != "$profile" ]]; then
         printf '%s\n' "$profile" > /etc/uconsole-image-profile

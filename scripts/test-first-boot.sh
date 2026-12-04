@@ -171,4 +171,9 @@ printf 'retryuser\n\ns\ns\n' | TEST_PASSWD=once bash "$wizard" --boot
 reset
 printf 'offlineuser\ns\ny\n' | TEST_NMTUI=1 bash "$wizard" --boot
 [[ ! -e "$marker" && -e "$STATE_DIRECTORY/first-boot-setup.login-ready" ]]
+# Stale readiness must not bypass a newly failed mandatory account step.
+reset
+touch "$STATE_DIRECTORY/first-boot-setup.login-ready"
+printf 'staleuser\n\ns\ns\n' | TEST_PASSWD=once bash "$wizard" --boot
+[[ -e "$marker" && $(grep -c '^passwd staleuser$' "$TEST_LOG") == 2 ]]
 echo 'First-boot account and setup tests passed.'
