@@ -192,6 +192,40 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
   `libglycin-warmup.so`, `direwolf`, `gpredict`, `sdrpp-git`, and `mepo`
   natively on the host instead of inside QEMU.
 
+### Automated releases
+
+The [release workflow](../.github/workflows/build-release.yml) builds all three
+CM4 profiles on a `v*` tag push or manual dispatch against an existing version
+tag. The tag must point to a commit reachable from `main`.
+
+Set the repository Actions variable `IMAGE_BUILD_RUNNER` to the label/name
+of a dedicated Ubuntu x86_64 runner (larger GitHub-hosted or isolated
+self-hosted) with passwordless sudo, network access and at least 100 GiB
+of free workspace disk after prerequisites are installed. Standard hosted
+runners do not guarantee enough space. Do not expose the release runner
+to untrusted pull request jobs.
+
+The workflow builds in a fresh temporary directory, validates all profiles,
+creates a draft release, uploads every asset and only then publishes it.
+Existing releases are never overwritten. If an upload fails, inspect and
+remove the incomplete draft before retrying; do not delete published releases
+to retry builds. Build logs are retained as Actions artifacts.
+
+GitHub limits individual release assets to less than 2 GiB. Larger compressed
+images are split into numbered parts (at most 1,900 MiB each), with per-part
+and original-image checksums. Download all assets for your chosen profile.
+For example, to reconstruct a split Niri image:
+
+```sh
+sha256sum -c uconsole-cm4-niri-dux.img.zst.parts.sha256
+cat uconsole-cm4-niri-dux.img.zst.part-* > uconsole-cm4-niri-dux.img.zst
+sha256sum -c uconsole-cm4-niri-dux.img.zst.sha256
+zstd -t uconsole-cm4-niri-dux.img.zst
+```
+
+For an unsplit image, skip the first two commands. Follow the usual flashing
+instructions after validation. These are flashable ARM disk images, not ISOs.
+
 ### How the host-first pipeline works
 
 1. **Package prefetch (`host-prefetch-packages`):** syncs Arch Linux ARM
