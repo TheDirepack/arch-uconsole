@@ -32,12 +32,16 @@ case $host_arch in
     *) printf 'Unsupported build host: %s\n' "$host_arch" >&2; exit 1 ;;
 esac
 for cmd in "$cc" "$cxx" "$ar" "$ranlib" \
-           cmake make curl bsdtar fakeroot python3 pkg-config file "${target_exec[@]}"; do
+           cmake make curl bsdtar fakeroot python3 pkg-config file xgettext msgmerge msgfmt perl "${target_exec[@]}"; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
-        printf 'Missing host cross-build prerequisite: %s\n' "$cmd" >&2
+        printf 'Missing host build prerequisite: %s\n' "$cmd" >&2
         exit 1
     fi
 done
+if ! perl -MXML::Parser -e 1; then
+    echo "Missing host prerequisite: Perl XML::Parser (needed by intltool)" >&2
+    exit 1
+fi
 
 dl="$build/downloads"
 db_dir="$dl/pacman-sync"
@@ -996,12 +1000,15 @@ else
         fi
         if (( rc != 0 )); then
             printf 'Package build failed: %s (exit %d)\n' "${done_name:-unknown}" "$rc" >&2
+            # Stop scheduling new targets, but let active targets finish before
+            # removing their work directories. Killing just their wrapper PIDs
+            # can leave compiler grandchildren writing into deleted paths.
             for rem in "${!pid_name[@]}"; do
-                pkill -TERM -P "$rem" 2>/dev/null || true
-                kill "$rem" 2>/dev/null || true
-            done
-            for rem in "${!pid_name[@]}"; do
-                wait "$rem" 2>/dev/null || true
+                if wait "$rem"; then
+                    printf 'Package build completed: %s\n' "${pid_name[$rem]}"
+                else
+                    printf 'Package build also failed: %s\n' "${pid_name[$rem]}" >&2
+                fi
             done
             pid_name=()
             exit "$rc"

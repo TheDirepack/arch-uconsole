@@ -184,10 +184,11 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
   `python3` (with `pip` for the host wheelhouse), and `systemctl` (for
   host-staged enablement symlinks).
 - **Optional host ARM64 compilation:** native GCC/binutils on ARM64 or
-  target-prefixed cross-GCC/binutils on x86_64; when `aarch64-linux-gnu-gcc`,
-  `aarch64-linux-gnu-g++`, `aarch64-linux-gnu-ar`, `aarch64-linux-gnu-ranlib`,
-  `cmake`, `make`, `pkg-config`, `fakeroot`, `python3`, and `qemu-aarch64` are
-  on `PATH` (unless `UCONSOLE_SKIP_HOST_CROSS` is set), `host-build-packages`
+  target-prefixed cross-GCC/binutils (`aarch64-linux-gnu-gcc`,
+  `aarch64-linux-gnu-g++`, `aarch64-linux-gnu-ar`, `aarch64-linux-gnu-ranlib`)
+  and `qemu-aarch64` on x86_64. Both hosts require `cmake`, `make`,
+  `pkg-config`, `fakeroot`, `python3`, GNU gettext and Perl XML::Parser
+  (e.g. Ubuntu packages `gettext` and `libxml-parser-perl`). With these on `PATH` (unless `UCONSOLE_SKIP_HOST_CROSS` is set), `host-build-packages`
   cross-compiles or repackages `yaml-cpp08-compat`, `meshtasticd-bin`,
   `libglycin-warmup.so`, `direwolf`, `gpredict`, `sdrpp-git`, and `mepo`
   natively on the host instead of inside QEMU.
