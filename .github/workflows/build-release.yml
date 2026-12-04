@@ -77,22 +77,67 @@ jobs:
         run: |
           test "$(uname -m)" = aarch64
           bash scripts/install-ci-dependencies.sh packages
-      - name: Freeze repository databases and build packages and wheels
+      - name: Freeze repository databases and identify package inputs
+        id: snapshot
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/package-build"
-          mkdir -p "$work/bundle"
+          mkdir -p "$work/bundle" "$RUNNER_TEMP/repo-snapshot"
           scripts/images/host-prefetch-packages "$GITHUB_WORKSPACE" "$work" sync-only "$work/sync-stage"
-          export UCONSOLE_FROZEN_SYNC=1
-          scripts/images/host-build-packages "$GITHUB_WORKSPACE" "$work" "$work/bundle/host-packages"
-          scripts/images/host-build-wheels "$GITHUB_WORKSPACE" "$work" "$work/bundle/wheel-stage"
-          # A tar archive preserves executable bits and symlinks across artifact storage.
-          tar -C "$work/bundle" -cf "$RUNNER_TEMP/package-bundle.tar" .
-          (cd "$RUNNER_TEMP" && sha256sum package-bundle.tar > package-bundle.tar.sha256)
-          mkdir "$RUNNER_TEMP/repo-snapshot"
           cp "$work/downloads/pacman-sync/"*.db "$RUNNER_TEMP/repo-snapshot/"
           (cd "$RUNNER_TEMP/repo-snapshot" && sha256sum ./*.db > SHA256SUMS)
-          rm -rf -- "$work"
+          echo "digest=$(sha256sum "$RUNNER_TEMP/repo-snapshot/SHA256SUMS" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$( { gcc --version; g++ --version; python3 --version; cmake --version; } | sha256sum | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore matching package and wheel bundle
+        id: bundle-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/package-bundle.tar
+            ${{ runner.temp }}/package-bundle.tar.sha256
+          key: bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.snapshot.outputs.toolchain }}-${{ hashFiles('scripts/images/host-build-packages', 'scripts/images/host-build-wheels', 'scripts/sdr/pkgs/**', 'scripts/install-ci-dependencies.sh') }}-${{ steps.snapshot.outputs.digest }}
+      - name: Restore compiler cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/package-build/ccache
+          key: compiler-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.snapshot.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: compiler-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.snapshot.outputs.toolchain }}-
+      - name: Build or verify package and wheel bundle
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/package-build"
+          cd "$RUNNER_TEMP"
+          if [[ -s package-bundle.tar && -s package-bundle.tar.sha256 ]] &&
+             sha256sum --strict -c package-bundle.tar.sha256; then
+            echo 'Reusing verified bundle for identical inputs.'
+          else
+            export UCONSOLE_FROZEN_SYNC=1 CCACHE_MAXSIZE=1G
+            "$GITHUB_WORKSPACE/scripts/images/host-build-packages" "$GITHUB_WORKSPACE" "$work" "$work/bundle/host-packages"
+            "$GITHUB_WORKSPACE/scripts/images/host-build-wheels" "$GITHUB_WORKSPACE" "$work" "$work/bundle/wheel-stage"
+            tar -C "$work/bundle" -cf package-bundle.tar .
+            sha256sum package-bundle.tar > package-bundle.tar.sha256
+          fi
+          sha256sum --strict -c package-bundle.tar.sha256
+          tar -tf package-bundle.tar >/dev/null
+      - name: Save verified package bundle
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/package-bundle.tar
+            ${{ runner.temp }}/package-bundle.tar.sha256
+          key: ${{ steps.bundle-cache.outputs.cache-primary-key }}
+      - name: Save compiler cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/package-build/ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
+      - name: Free package build workspace
+        run: |
+          rm -rf -- "$RUNNER_TEMP/package-build"
           df -h "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
         with:
@@ -145,7 +190,9 @@ jobs:
           tar -xf package-bundle.tar -C "$UCONSOLE_PREBUILT_DIR"
           rm -f package-bundle.tar
       - name: Build shared Core
-        run: bash scripts/build-desktop-images.sh --no-raw core
+        run: |
+          bash scripts/build-desktop-images.sh --no-raw core
+          cp "$UCONSOLE_BUILD_DIR/cm4-core.key" "$UCONSOLE_IMAGE_DIR/cm4-core.key"
       - uses: actions/upload-artifact@v4
         with:
           name: image-core
@@ -197,6 +244,7 @@ jobs:
           cd "$RUNNER_TEMP/core-download"
           sha256sum -c uconsole-cm4-core.img.zst.sha256
           zstd -d --sparse uconsole-cm4-core.img.zst -o "$UCONSOLE_BUILD_DIR/cm4-core.img"
+          cp cm4-core.key "$UCONSOLE_BUILD_DIR/cm4-core.key"
           rm -f uconsole-cm4-core.img.zst
           df -h "$UCONSOLE_BUILD_DIR"
       - name: Build desktop profile
