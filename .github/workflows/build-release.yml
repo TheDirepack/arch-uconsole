@@ -53,7 +53,7 @@ jobs:
 
   build-release:
     needs: preflight
-    runs-on: ${{ vars.IMAGE_BUILD_RUNNER }}
+    runs-on: ${{ vars.IMAGE_BUILD_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 360
     permissions:
       contents: write
@@ -109,7 +109,7 @@ jobs:
           git fetch --no-tags origin "refs/tags/$TAG"
           [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$COMMIT" ]]
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "$TAG" --generate-notes
+            --title "$TAG" --generate-notes --notes "Flashable CM4 disk images. For split downloads, concatenate numbered parts in order and verify the original checksum before flashing. See docs/desktop-images.md."
           gh release upload "$TAG" "$RELEASE_WORK/assets/"* --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
       - name: Save build logs
