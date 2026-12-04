@@ -26,11 +26,13 @@ completion, first-boot-setup.done prevents the wizard from running again.
 
 The setup service is enabled only during fresh image provisioning and waits
 for user input without a timeout. A local account is required before normal
-login: if the account step fails or is interrupted, reboot to resume. The
-selected username is saved in root-owned state before creation; an existing
-matching account is reused on resume, without resetting its password. Username
-collisions and unexpected partial account state fail closed. Once the account
-is configured, optional steps can be skipped or quit. After authenticated
+login: failed mandatory account steps retry on the same console. Rebooting
+also resumes pending setup. The selected username is saved in root-owned state
+before creation; the matching account is reused only if its home ownership,
+shell and group membership match the image defaults. Username collisions and
+unexpected partial account state fail closed. Once the account is configured,
+optional steps can be skipped or quit; a failed optional step does not prevent
+normal login. After authenticated
 login, run `sudo /usr/local/libexec/uconsole-first-boot` to resume pending setup.
 Do not restart the systemd service from a graphical session because it owns VT1.
 
@@ -42,6 +44,15 @@ of this wizard and starts when NetworkManager connects.
 
 ## Reuse review
 
+- [openSUSE jeos-firstboot](https://github.com/openSUSE/jeos-firstboot): MIT,
+  modular Bash/dialog OEM wizard with reusable hooks and a NetworkManager
+  module delegating to nmtui. Source inspection confirmed the main flow still
+  assumes SUSE locale/license configuration and root password setup, and its
+  user module treats creating a non-root user as optional and handles plaintext
+  password values itself. Adapting the whole wizard would require replacing
+  its core account and completion semantics. Reuse the same native utilities
+  and service model instead; retain passwd for credential input and the required
+  account step. No upstream code imported.
 - [Manjaro ARM OEM setup](https://wiki.manjaro.org/index.php?title=Manjaro-ARM):
   closest flow; its image-specific user and autologin handling is unsuitable as
   a drop-in for this image's account and service defaults. Current OEM script source could not
@@ -71,6 +82,6 @@ new account, time and Wi-Fi configuration implementations.
 Run `sudo bash scripts/test-first-boot.sh` in a disposable CI runner or
 development VM. It substitutes mock account/network/time commands and checks
 offline setup, successful completion, password failure, resume, cancellation, username validation, collisions and existing configuration. It does not touch actual credentials.
-Full ARM64 image CI checks native command availability and offline service
-enablement. Actual VT1/display-manager handoff, password entry, Wi-Fi
+Full ARM64 image CI checks native command availability, the default groups,
+absence of the original account, and systemd service validation and enablement. Actual VT1/display-manager handoff, password entry, Wi-Fi
 association and handheld readability still require boot testing.

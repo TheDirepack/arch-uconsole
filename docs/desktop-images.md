@@ -124,8 +124,8 @@ speaker amplifier `gpio=11=op,dh`). The root filesystem fills the 28 GiB image.
    - The new account inherits the stock user's shell, supplementary groups,
      wheel/sudo and AIO hardware access, and the profile's `/etc/skel` defaults.
    - After creating an account, optional steps can be skipped or resumed.
-     If account creation is interrupted, reboot to resume; there is no stock
-     login to fall back to.
+     Failed mandatory account steps retry on the setup console; reboot also
+     resumes pending setup. There is no stock login to fall back to.
    - See [first-boot setup](first-boot-setup.md) for details.
 
 4. **Network, SSH, and time:**

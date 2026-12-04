@@ -129,7 +129,9 @@ ZRAM
     {
         printf '%s\n' wheel
         for group in "${inherited_groups[@]}"; do
-            [[ $group == "$primary_group" ]] || printf '%s\n' "$group"
+            # Keep a shared primary group as a supplementary default,
+            # but never inherit the removed account's private group.
+            [[ $group == alarm && $primary_group == alarm ]] || printf '%s\n' "$group"
         done
     } | sort -u > "$defaults/groups"
     # /etc/skel is the base's normal home template. Preserve the known
@@ -189,10 +191,18 @@ elif [[ $profile == core ]]; then
     test -x /usr/local/libexec/uconsole-first-boot
     test -s /usr/share/uconsole/user-defaults/groups
     test -s /usr/share/uconsole/user-defaults/shell
-    for command in useradd passwd getent tzselect timedatectl nmtui nm-online flock; do
+    if getent passwd alarm >/dev/null; then
+        echo 'Old base checkpoint contains the stock account; rebuild the image.' >&2
+        exit 1
+    fi
+    while IFS= read -r group; do
+        getent group "$group" >/dev/null
+    done < /usr/share/uconsole/user-defaults/groups
+    for command in useradd passwd getent tzselect timedatectl nmtui nm-online flock stat; do
         command -v "$command" >/dev/null
     done
     systemctl --root=/ enable uconsole-first-boot.service
+    systemd-analyze --root=/ verify uconsole-first-boot.service
     default_target=$(readlink /etc/systemd/system/default.target 2>/dev/null || true)
     if [[ $default_target != */multi-user.target || ! -e /etc/systemd/system/default.target ]]; then
         systemctl --root=/ set-default multi-user.target

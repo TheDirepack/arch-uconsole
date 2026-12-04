@@ -16,6 +16,30 @@ flock -n 9 || { echo 'Setup is already running.' >&2; exit 1; }
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+# At boot, retry mandatory setup in the same systemd activation. The
+# normal login remains ordered after the service; a failed password prompt
+# must not strand an image that has no login account.
+if [[ ${1:-} == --boot ]]; then
+    # Release the wrapper's lock; the inner wizard owns it.
+    flock -u 9
+    while true; do
+        if "$0"; then
+            # Normal optional skip/quit is allowed only after account creation.
+            exit 0
+        fi
+        if [[ -e "$state/first-boot-setup.login-ready" ]]; then
+            echo 'Account ready. Optional setup can be resumed after login.'
+            exit 0
+        fi
+        echo 'Account setup is incomplete. Press Enter to retry.'
+        if ! IFS= read -r _; then
+            # A missing/closed terminal is not authorization to release login.
+            sleep 5
+        fi
+    done
+fi
+[[ $# == 0 ]] || exit 2
+
 # Required first account: no suggested username or default password.
 # Save the selected name before creating it so interruption can resume.
 defaults=${UCONSOLE_ACCOUNT_DEFAULTS:-/usr/share/uconsole/user-defaults}
@@ -28,12 +52,18 @@ password_ready() {
     '
 }
 account_ready() {
-    local entry name uid home primary shell
+    local entry name uid home primary shell expected_shell memberships group
     entry=$(getent passwd "$username") || return 1
     IFS=: read -r name _ uid _ _ home shell <<< "$entry"
     primary=$(id -gn "$username") || return 1
+    IFS= read -r expected_shell < "$defaults/shell" || return 1
     [[ $name == "$username" && $uid -ge 1000 && $home == "/home/$username" &&
-       $primary == "$username" && -d $home && ! -L $home ]]
+       $primary == "$username" && $shell == "$expected_shell" &&
+       -d $home && ! -L $home && $(stat -c %u "$home") == "$uid" ]] || return 1
+    memberships=$(id -Gn "$username") || return 1
+    while IFS= read -r group; do
+        [[ -z $group ]] || [[ " $memberships " == *" $group "* ]] || return 1
+    done < "$defaults/groups"
 }
 create_account() {
     local group group_csv shell
@@ -114,6 +144,8 @@ if ! password_ready; then
 else
     printf 'Account %s already configured.\n' "$username"
 fi
+# The account has a password, correct home ownership, shell and groups.
+touch "$state/first-boot-setup.login-ready"
 
 if [[ ! -e "$state/first-boot-setup.timezone" ]]; then
     printf '\n2. Timezone\n'
