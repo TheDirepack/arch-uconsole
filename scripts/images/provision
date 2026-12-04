@@ -186,23 +186,17 @@ elif [[ $profile == core ]]; then
            && -e /etc/systemd/system/multi-user.target.wants/gpsd.service ) ]]; then
         systemctl --root=/ enable chronyd.service gpsd.socket gpsd.service
     fi
-    # Fresh-image setup runs on the device before the normal login screen.
-    # Account creation is required before the first normal login.
-    test -x /usr/local/libexec/uconsole-first-boot
+    # systemd-firstboot offers only installed locales. Generate supported
+    # UTF-8 locales in the image so first-run selection works offline.
+    sed -i -E 's/^#([[:alnum:]_.@-]+[[:space:]]+UTF-8)$/\1/' /etc/locale.gen
+    locale-gen
+    # Native systemd-firstboot skips settings that already exist. Clear
+    # image-specific regional settings, not the root account or keyboard.
+    rm -f /etc/locale.conf /etc/localtime /etc/hostname
     test -s /usr/share/uconsole/user-defaults/groups
     test -s /usr/share/uconsole/user-defaults/shell
-    if getent passwd alarm >/dev/null; then
-        echo 'Old base checkpoint contains the stock account; rebuild the image.' >&2
-        exit 1
-    fi
-    while IFS= read -r group; do
-        getent group "$group" >/dev/null
-    done < /usr/share/uconsole/user-defaults/groups
-    for command in useradd passwd getent tzselect timedatectl nmtui nm-online flock stat; do
-        command -v "$command" >/dev/null
-    done
     systemctl --root=/ enable uconsole-first-boot.service
-    systemd-analyze --root=/ verify uconsole-first-boot.service
+    systemd-analyze --root=/ verify systemd-firstboot.service uconsole-first-boot.service
     default_target=$(readlink /etc/systemd/system/default.target 2>/dev/null || true)
     if [[ $default_target != */multi-user.target || ! -e /etc/systemd/system/default.target ]]; then
         systemctl --root=/ set-default multi-user.target
@@ -244,20 +238,13 @@ else
 fi
 
 if [[ $profile != base ]]; then
-    # Guard --reuse-core against an older image with a pre-created account.
-    test -x /usr/local/libexec/uconsole-first-boot
-    test -s /usr/share/uconsole/user-defaults/groups
-    test -s /usr/share/uconsole/user-defaults/shell
-    test -L /etc/systemd/system/multi-user.target.wants/uconsole-first-boot.service
+    # A fresh image must not carry the old stock login account.
     if getent passwd alarm >/dev/null; then
-        echo 'Stock account present in stale image checkpoint; rebuild Core.' >&2
+        echo 'Stock account present; rebuild Core.' >&2
         exit 1
     fi
-    if [[ $profile == niri-dux ]]; then
-        test -s /etc/skel/.config/niri/config.kdl
-        test -s /etc/skel/.config/mimeapps.list
-        test -s /etc/skel/.local/share/dbus-1/services/org.freedesktop.secrets.service
-    fi
+    test -L /etc/systemd/system/multi-user.target.wants/uconsole-first-boot.service
+    test -s /etc/systemd/system/systemd-firstboot.service.d/10-uconsole.conf
     pacman -Q > /etc/uconsole-image-packages.txt
     if [[ ! -s /etc/uconsole-image-profile ]] || [[ $(< /etc/uconsole-image-profile) != "$profile" ]]; then
         printf '%s\n' "$profile" > /etc/uconsole-image-profile

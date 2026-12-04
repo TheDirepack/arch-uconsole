@@ -1,87 +1,54 @@
 # First-boot setup
 
-All three prebuilt CM4 images share a local, keyboard-driven setup. This is
-post-image configuration, not OS installation. It runs before the normal login
-on VT1, with no root autologin and no graphical dependency.
+Core, Plasma Bigscreen and Niri + Dux use the same native, keyboard-driven
+first-boot flow, before the normal login screen:
 
-## Flow
+1. Language and regional formats (system locale and message locale).
+2. Timezone.
+3. Hostname.
+4. Create a user account and password.
+5. Connect to Wi-Fi (optional).
 
-1. Choose a username and password using native `useradd` and `passwd`.
-   No username is preselected and no default password is shipped. The
-   pristine stock account is removed during image provisioning. The new
-   account inherits its shell and supplementary groups, plus wheel, GPIO,
-   serial and RTL-SDR access. Profile-specific desktop defaults are installed
-   in `/etc/skel` and copied into the new home by useradd. Root remains locked.
-2. Optionally select timezone using the standard `tzselect` and apply it with
-   `timedatectl`.
-3. Optionally connect to Wi-Fi using NetworkManager's existing `nmtui connect`.
-   Skip if already connected. No internet is required to complete the wizard.
-4. Continue to normal login. Repository configuration is inherited from the
-   image; no additional repository opt-in or unattended system upgrade.
+The first three prompts use the installed systemd-firstboot service, with
+keyboard and root-password prompts omitted. The image generates supported
+UTF-8 locales during Core provisioning so the native locale selector works
+offline. Stock regional settings are cleared for the prompts; skipping a
+setting leaves the system's native fallback. There is no keyboard-layout step.
 
-Press Enter/Y to configure a step, s to skip an optional step, q to quit.
-An interrupted step is retried on the next boot, but completed or explicitly
-skipped steps are preserved under /var/lib/uconsole/. After successful
-completion, first-boot-setup.done prevents the wizard from running again.
+The short account/network service runs next, using useradd, passwd and nmtui.
+No default username or password is shipped. The account receives the original
+stock shell, supplementary groups, wheel/sudo and AIO access; desktop defaults
+come from /etc/skel. Root remains locked. If setup is interrupted, reboot to
+resume; the chosen account name is saved after creation so password setup
+can be resumed without replacing an existing password. Wi-Fi is optional
+and can be configured later.
 
-The setup service is enabled only during fresh image provisioning and waits
-for user input without a timeout. A local account is required before normal
-login: failed mandatory account steps retry on the same console. Rebooting
-also resumes pending setup. The selected username is saved in root-owned state
-before creation; the matching account is reused only if its home ownership,
-shell and group membership match the image defaults. Username collisions and
-unexpected partial account state fail closed. Once the account is configured,
-optional steps can be skipped or quit; a failed optional step does not prevent
-normal login. After authenticated
-login, run `sudo /usr/local/libexec/uconsole-first-boot` to resume pending setup.
-Do not restart the systemd service from a graphical session because it owns VT1.
+The separate first-online service in PR #23 refreshes repository databases
+and keyrings automatically when NetworkManager connects. The wizard does
+not install packages, change repositories, or upgrade the system.
 
-Security-tool installation and AIO service reconfiguration remain separate,
-explicit post-login tasks. The wizard does not alter GPIO rail ownership or
-install a bulk toolkit. See [security tools](security-tools.md) and
-[AIO V2](aio-v2.md). The first-online repository refresh in PR #23 is independent
-of this wizard and starts when NetworkManager connects.
+## Reuse decision
 
-## Reuse review
-
-- [openSUSE jeos-firstboot](https://github.com/openSUSE/jeos-firstboot): MIT,
-  modular Bash/dialog OEM wizard with reusable hooks and a NetworkManager
-  module delegating to nmtui. Source inspection confirmed the main flow still
-  assumes SUSE locale/license configuration and root password setup, and its
-  user module treats creating a non-root user as optional and handles plaintext
-  password values itself. Adapting the whole wizard would require replacing
-  its core account and completion semantics. Reuse the same native utilities
-  and service model instead; retain passwd for credential input and the required
-  account step. No upstream code imported.
-- [Manjaro ARM OEM setup](https://wiki.manjaro.org/index.php?title=Manjaro-ARM):
-  closest flow; its image-specific user and autologin handling is unsuitable as
-  a drop-in for this image's account and service defaults. Current OEM script source could not
-  be retrieved during review, so reuse of individual functions is unverified.
-- [systemd-firstboot](https://man.archlinux.org/man/systemd-firstboot.1.en):
-  reusable early-boot configuration for unset locale/timezone/root settings,
-  but does not set an existing non-root account password or configure Wi-Fi.
-  Keep systemd as the service lifecycle manager and reuse live-system utilities.
-- [EndeavourOS Welcome](https://github.com/endeavouros-team/welcome):
-  source depends on distribution-specific scripts and YAD; post-login GUI is
-  not appropriate for the common Core image.
-- [CachyOS Welcome](https://github.com/CachyOS/CachyOS-Welcome):
-  desktop welcome and maintenance application with distro-specific tooling;
-  not a standalone console OEM setup.
-- [archinstall](https://github.com/archlinux/archinstall): modular installation
-  library and TUI but not a focused post-image setup tool. No disk/bootloader
-  configuration should be repeated on these prebuilt images.
-- [Arch Linux ARM community installer](https://github.com/kwankiu/archlinux-installer):
-  its initial setup modifies boot/fstab, and the Arch Rock configuration tool
-  is tightly coupled to Rockchip. Do not import those device-specific actions.
-
-Reuse upstream utilities instead of embedding another installer or creating
-new account, time and Wi-Fi configuration implementations.
+- [systemd-firstboot](https://man.archlinux.org/man/systemd-firstboot.1):
+  selected; native early-boot prompts for locale, timezone and hostname.
+  No plugin interface for non-root users or Wi-Fi; use a short subsequent
+  systemd service rather than modifying systemd itself.
+- [openSUSE jeos-firstboot](https://github.com/openSUSE/jeos-firstboot):
+  existing user and NetworkManager modules, MIT license. The user module
+  treats account creation as optional; the main flow assumes SUSE locale,
+  license and root setup. Reusing the complete wizard is less portable.
+- [Manjaro ARM OEM](https://wiki.manjaro.org/index.php?title=Manjaro-ARM):
+  native Arch ARM TUI, but performs distro-specific resizing and autologin
+  cleanup. Current package source could not be retrieved. Manjaro's image
+  builder uses the TUI instead of Calamares on low-height displays.
+- [Plasma Setup](https://github.com/KDE/plasma-setup): modular graphical
+  wizard, but requires KDE/Qt and a graphical session, unsuitable as the
+  common Core, Niri and Plasma solution.
+- Calamares OEM, Armbian, GNOME Initial Setup and Raspberry Pi piwiz add
+  installer or distribution/desktop-specific dependencies not needed here.
 
 ## Validation
 
-Run `sudo bash scripts/test-first-boot.sh` in a disposable CI runner or
-development VM. It substitutes mock account/network/time commands and checks
-offline setup, successful completion, password failure, resume, cancellation, username validation, collisions and existing configuration. It does not touch actual credentials.
-Full ARM64 image CI checks native command availability, the default groups,
-absence of the original account, and systemd service validation and enablement. Actual VT1/display-manager handoff, password entry, Wi-Fi
-association and handheld readability still require boot testing.
+The shell regression test mocks account and network commands. The ARM64
+image build checks service wiring and generates selectable locales. Actual
+on-device boot, console display, Wi-Fi and login handoff require hardware tests.

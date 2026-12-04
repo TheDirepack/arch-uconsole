@@ -1,183 +1,52 @@
 #!/usr/bin/env bash
-# First-boot configuration of an already installed system, not an installer.
+# Complete the native systemd-firstboot regional setup with account and Wi-Fi.
 set -euo pipefail
 umask 077
-if (( EUID != 0 )); then
-    echo 'Run with sudo from an authenticated local terminal.' >&2
-    exit 1
-fi
-
 state=${STATE_DIRECTORY:-/var/lib/uconsole}
+defaults=${UCONSOLE_ACCOUNT_DEFAULTS:-/usr/share/uconsole/user-defaults}
+account="$state/first-boot-setup.account"
 done_file="$state/first-boot-setup.done"
 mkdir -p "$state"
-exec 9>"$state/first-boot-setup.lock"
-flock -n 9 || { echo 'Setup is already running.' >&2; exit 1; }
 [[ ! -e "$done_file" ]] || exit 0
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
 
-# At boot, retry mandatory setup in the same systemd activation. The
-# normal login remains ordered after the service; a failed password prompt
-# must not strand an image that has no login account.
-if [[ ${1:-} == --boot ]]; then
-    # Ctrl+C may cancel the inner prompt but must not terminate the boot
-    # wrapper before the mandatory account exists. TERM still stops it.
-    trap ':' INT
-    # Release the wrapper's lock; the inner wizard owns it.
-    flock -u 9
-    while true; do
-        rm -f -- "$state/first-boot-setup.login-ready"
-        if "$0"; then
-            # Normal optional skip/quit is allowed only after account creation.
-            exit 0
-        fi
-        if [[ -e "$state/first-boot-setup.login-ready" ]]; then
-            echo 'Account ready. Optional setup can be resumed after login.'
-            exit 0
-        fi
-        echo 'Account setup is incomplete. Press Enter to retry.'
-        if ! IFS= read -r _; then
-            # A missing/closed terminal is not authorization to release login.
-            sleep 5
-        fi
-    done
-fi
-[[ $# == 0 ]] || exit 2
-
-# Required first account: no suggested username or default password.
-# Save the selected name before creating it so interruption can resume.
-defaults=${UCONSOLE_ACCOUNT_DEFAULTS:-/usr/share/uconsole/user-defaults}
-account_file="$state/first-boot-setup.account"
-valid_username() { [[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ && $1 != root ]]; }
-password_ready() {
-    getent shadow "$username" | awk -F: '
-        $2 != "" && $2 !~ /^[!*]/ && $3 ~ /^[0-9]+$/ && $3 > 0 { ok = 1 }
-        END { exit !ok }
-    '
-}
-account_ready() {
-    local entry name uid home primary shell expected_shell memberships group
-    entry=$(getent passwd "$username") || return 1
-    IFS=: read -r name _ uid _ _ home shell <<< "$entry"
-    primary=$(id -gn "$username") || return 1
-    IFS= read -r expected_shell < "$defaults/shell" || return 1
-    [[ $name == "$username" && $uid -ge 1000 && $home == "/home/$username" &&
-       $primary == "$username" && $shell == "$expected_shell" &&
-       -d $home && ! -L $home && $(stat -c %u "$home") == "$uid" ]] || return 1
-    memberships=$(id -Gn "$username") || return 1
-    while IFS= read -r group; do
-        [[ -z $group ]] || [[ " $memberships " == *" $group "* ]] || return 1
-    done < "$defaults/groups"
-}
-create_account() {
-    local group group_csv shell
-    local -a groups=()
-    local -A seen=()
-    IFS= read -r shell < "$defaults/shell"
-    [[ $shell == /* && -x $shell ]]
-    while IFS= read -r group; do
-        [[ -n $group ]] || continue
-        getent group "$group" >/dev/null
-        if [[ ! ${seen[$group]+exists} ]]; then
-            seen[$group]=1
-            groups+=("$group")
-        fi
-    done < "$defaults/groups"
-    [[ ${seen[wheel]+exists} && ${seen[gpio]+exists} &&
-       ${seen[uucp]+exists} && ${seen[rtlsdr]+exists} ]]
-    group_csv=$(IFS=,; printf '%s' "${groups[*]}")
-    useradd -m -U -s "$shell" -G "$group_csv" "$username"
-    account_ready
-}
-
-
-# A skipped optional step is an explicit choice. Quit/EOF leaves it pending
-# so the user can resume on a later boot. No shell escape or password input
-# handling is implemented here; native passwd and NetworkManager own those.
-ask() {
-    local reply
-    while true; do
-        printf '%s [Y/s=skip/q=quit]: ' "$1"
-        IFS= read -r reply || exit 0
-        case $reply in
-            ''|y|Y|yes|YES) return 0 ;;
-            s|S|n|N|skip|no) return 1 ;;
-            q|Q|quit) exit 0 ;;
-            *) printf 'Choose Y, s or q.\n' ;;
-        esac
-    done
-}
-
-printf '\n=== uConsole first-boot setup ===\n'
-printf 'Set up this installed image. Optional steps work offline or can be skipped.\n\n'
-
-printf '1. Create your account (required).\n'
-if [[ -e $account_file ]]; then
-    IFS= read -r username < "$account_file"
-    valid_username "$username" || { echo 'Invalid saved account name.' >&2; exit 1; }
+echo '=== uConsole: account and network ==='
+if [[ -s "$account" ]]; then
+    read -r username < "$account"
 else
+    read -r shell < "$defaults/shell"
+    groups=$(paste -sd, "$defaults/groups")
     while true; do
-        printf 'Choose a username: '
-        IFS= read -r username || { echo 'Account setup is required; reboot to resume.' >&2; exit 1; }
-        if ! valid_username "$username"; then
-            echo 'Use 1-31 lowercase letters, digits, underscores or hyphens; start with a letter or underscore.'
-        elif getent passwd "$username" >/dev/null || getent group "$username" >/dev/null ||
+        read -rp 'Choose a username: ' username
+        if [[ ! $username =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; then
+            echo 'Use lowercase letters, digits, underscores or hyphens.'
+        elif getent passwd "$username" >/dev/null ||
+             getent group "$username" >/dev/null ||
              [[ -e /home/$username || -L /home/$username ]]; then
-            echo 'That username is already in use. Choose another.'
-        else
-            printf '%s\n' "$username" > "$account_file.new"
-            mv "$account_file.new" "$account_file"
+            echo 'Username already in use.'
+        elif useradd -m -U -s "$shell" -G "$groups" "$username"; then
+            printf '%s\n' "$username" > "$account"
             break
         fi
     done
 fi
-if getent passwd "$username" >/dev/null; then
-    account_ready || { echo 'Saved account does not match the expected local account.' >&2; exit 1; }
-else
-    # Never adopt a different existing account, group or home directory.
-    if getent group "$username" >/dev/null || [[ -e /home/$username || -L /home/$username ]]; then
-        echo 'Account creation was interrupted with conflicting state; repair or reimage.' >&2
-        exit 1
-    fi
-    create_account
-fi
-if ! password_ready; then
-    printf 'Choose a password for %s (required; input is hidden).\n' "$username"
-    passwd "$username"
-    password_ready || { echo 'Password is still unset or expired.' >&2; exit 1; }
-else
-    printf 'Account %s already configured.\n' "$username"
-fi
-# The account has a password, correct home ownership, shell and groups.
-touch "$state/first-boot-setup.login-ready"
 
-if [[ ! -e "$state/first-boot-setup.timezone" ]]; then
-    printf '\n2. Timezone\n'
-    if ask 'Select a timezone'; then
-        zone=$(tzselect)
-        [[ -n $zone ]]
-        timedatectl set-timezone "$zone"
+# Let passwd handle password input and policy. Resume a password that was
+# interrupted before it could be set; do not reset an already usable password.
+while [[ $(passwd -S "$username" | awk '{print $2}') != P ]]; do
+    echo "Set a password for $username."
+    if ! passwd "$username"; then
+        echo 'Password not set; try again.'
     fi
-    touch "$state/first-boot-setup.timezone"
+done
+
+if ! nm-online -q -t 3; then
+    read -rp 'Connect to Wi-Fi now? [Y/n] ' answer || answer=n
+    if [[ $answer != [nN] && $answer != [nN][oO] ]]; then
+        nmtui connect || echo 'Wi-Fi can be configured after login.'
+    fi
 fi
 
-if [[ ! -e "$state/first-boot-setup.network" ]]; then
-    printf '\n3. Network\n'
-    if nm-online -q -t 3; then
-        echo 'NetworkManager already has a connection.'
-    elif ask 'Connect to Wi-Fi now'; then
-        nmtui connect
-        if ! nm-online -q -t 5; then
-            echo 'No active connection. You can resume setup on the next boot or skip this step.' >&2
-            exit 1
-        fi
-    fi
-    touch "$state/first-boot-setup.network"
-fi
-
-printf '\nSetup complete. Log in as %s with your password.\n' "$username"
-printf 'Repositories are configured by the image. Use normal pacman -Syu for system updates.\n'
-printf 'Security tools and hardware settings can be configured after login.\n'
-# A completion marker is created only after all required and optional
-# steps have completed or been explicitly skipped.
+# PR #23's NetworkManager dispatcher independently triggers the one-time
+# repository DB and keyring refresh. No package installation in this wizard.
 touch "$done_file"
+echo "Setup complete. Log in as $username."

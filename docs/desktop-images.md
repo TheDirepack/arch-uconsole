@@ -116,17 +116,12 @@ speaker amplifier `gpio=11=op,dh`). The root filesystem fills the 28 GiB image.
    [expand the root partition and filesystem](manual-install.md#step-4-expand-the-filesystem)
    after first boot.
 
-3. **Complete first-boot setup:** All three images show a keyboard-friendly
-   console setup before normal login. Choose your own username and password,
-   optionally set timezone and connect to Wi-Fi.
-   - No default username or password. The original stock account is removed
-     while building the image. Root stays locked.
-   - The new account inherits the stock user's shell, supplementary groups,
-     wheel/sudo and AIO hardware access, and the profile's `/etc/skel` defaults.
-   - After creating an account, optional steps can be skipped or resumed.
-     Failed mandatory account steps retry on the setup console; reboot also
-     resumes pending setup. There is no stock login to fall back to.
-   - See [first-boot setup](first-boot-setup.md) for details.
+3. **Complete first-boot setup:** All three images show the native systemd
+   language/region, timezone and hostname prompts, then ask for your chosen
+   username, password and optional Wi-Fi connection. No keyboard-layout
+   selection, default username or password. The new account inherits the
+   original shell, groups, sudo/hardware permissions and desktop defaults.
+   See [first-boot setup](first-boot-setup.md).
 
 4. **Network, SSH, and time:**
    - Connect to Wi-Fi from the desktop or with `nmcli device wifi connect "SSID" --ask`.
