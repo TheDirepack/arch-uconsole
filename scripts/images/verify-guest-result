@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# A fresh stage image must contain the exact completion record for this profile.
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    echo "Usage: $0 STAGE_IMAGE PROFILE" >&2
+    exit 2
+fi
+stage=$1
+profile=$2
+# A successful mount/write followed by a failed unmount must not pass.
+e2fsck -fn "$stage"
+result=$(debugfs -R 'cat /.uconsole-build-result' "$stage" 2>/dev/null)
+if [[ $result != "UCONSOLE_IMAGE_BUILD_OK $profile" ]]; then
+    printf 'Guest completion verification failed for %s: %s\n' "$profile" "${result:-missing record}" >&2
+    exit 1
+fi
+printf '%s\n' "$result"

@@ -9,7 +9,7 @@ if [[ $# -ne 4 ]]; then
 fi
 
 case $3 in
-    base|core|plasma-bigscreen|niri-dux) ;;
+    base|core|plasma-bigscreen|niri-dux|sync-only) ;;
     *)
         printf 'Unknown image profile: %s (expected base|core|plasma-bigscreen|niri-dux)\n' "$3" >&2
         exit 2
@@ -58,6 +58,10 @@ sync_db() {
     shift
     local urls=("$@")
 
+    if [[ ${UCONSOLE_FROZEN_SYNC:-0} == 1 ]]; then
+        [[ -s $dest ]] || { echo "Missing frozen database: $dest" >&2; return 1; }
+        return 0
+    fi
     if [[ -s $dest && ${UCONSOLE_FORCE_SYNC:-0} != 1 ]] && [[ -z $(find "$dest" -mmin +1440 2>/dev/null) ]]; then
         return 0
     fi
@@ -87,6 +91,10 @@ for r in core extra alarm aur; do
 done
 sync_db uconsole-arch \
     "https://repo.wdk.kr/uconsole-arch/aarch64/uconsole-arch.db"
+
+if [[ $profile == sync-only ]]; then
+    exit 0
+fi
 
 for r in core extra alarm aur uconsole-arch; do
     install -Dm644 "$sync_cache/$r.db" "$stage_dir/pacman-sync/$r.db"

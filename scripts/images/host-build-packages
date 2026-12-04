@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile and repackage custom ARM64 SDR/map packages natively on the x86_64 host.
+# Build ARM64 SDR/map packages against the Arch Linux ARM sysroot on x86_64 or aarch64.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -11,13 +11,37 @@ repo=$(realpath "$1")
 build=$(realpath "$2")
 out=$(realpath "$3")
 
-for cmd in aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-ar aarch64-linux-gnu-ranlib \
-           cmake make curl bsdtar fakeroot python3 pkg-config qemu-aarch64; do
+host_arch=$(uname -m)
+case $host_arch in
+    x86_64)
+        cc=aarch64-linux-gnu-gcc
+        cxx=aarch64-linux-gnu-g++
+        ar=aarch64-linux-gnu-ar
+        ranlib=aarch64-linux-gnu-ranlib
+        target_exec=(qemu-aarch64)
+        zig_sha=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+        ;;
+    aarch64)
+        cc=gcc
+        cxx=g++
+        ar=ar
+        ranlib=ranlib
+        target_exec=()
+        zig_sha=f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
+        ;;
+    *) printf 'Unsupported build host: %s\n' "$host_arch" >&2; exit 1 ;;
+esac
+for cmd in "$cc" "$cxx" "$ar" "$ranlib" \
+           cmake make curl bsdtar fakeroot python3 pkg-config file xgettext msgmerge msgfmt perl "${target_exec[@]}"; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
-        printf 'Missing host cross-build prerequisite: %s\n' "$cmd" >&2
+        printf 'Missing host build prerequisite: %s\n' "$cmd" >&2
         exit 1
     fi
 done
+if ! perl -MXML::Parser -e 1; then
+    echo "Missing host prerequisite: Perl XML::Parser (needed by intltool)" >&2
+    exit 1
+fi
 
 dl="$build/downloads"
 db_dir="$dl/pacman-sync"
@@ -75,6 +99,10 @@ sync_db() {
     local name=$1
     local dest="$db_dir/$name.db"
     local seed="$dl/db/$name.db"
+    if [[ ${UCONSOLE_FROZEN_SYNC:-0} == 1 ]]; then
+        [[ -s $dest ]] || { echo "Missing frozen database: $dest" >&2; return 1; }
+        return 0
+    fi
     if [[ -s $dest ]] && [[ -z $(find "$dest" -mmin +1440 2>/dev/null) ]]; then
         return 0
     fi
@@ -117,7 +145,7 @@ sysroot_spec='{
   ]
 }'
 
-host_cxx_ver=$(aarch64-linux-gnu-g++ -dumpversion)
+host_cxx_ver=$("$cxx" -dumpversion)
 sysroot_manifest="$sysroot/.manifest.tsv"
 sysroot_key_file="$sysroot/.manifest.key"
 
@@ -128,7 +156,7 @@ compute_sysroot_key() {
     fi
     {
         sha256sum "$db_dir/core.db" "$db_dir/extra.db" | awk '{print $1}'
-        printf '%s\n%s\n%s\n' "$manifest_hash" "$host_cxx_ver" "$sysroot_spec"
+        printf '%s\n%s\n%s\n%s\n' "$manifest_hash" "$host_cxx_ver" "$host_arch" "$sysroot_spec"
     } | sha256sum | awk '{print $1}'
 }
 
@@ -523,12 +551,12 @@ export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfi
 export PKG_CONFIG_PATH=""
 
 cmake_extra_args=()
-gpredict_cc="aarch64-linux-gnu-gcc"
+gpredict_cc="$cc"
 if command -v ccache >/dev/null 2>&1; then
     export CCACHE_DIR="$build/ccache"
     mkdir -p "$CCACHE_DIR"
     cmake_extra_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
-    gpredict_cc="ccache aarch64-linux-gnu-gcc"
+    gpredict_cc="ccache $cc"
 fi
 if command -v ninja >/dev/null 2>&1; then
     cmake_extra_args+=(-G Ninja)
@@ -636,7 +664,7 @@ build_libglycin_warmup() {
     read -ra gtk_libs <<< "$(pkg-config --libs gtk+-3.0)"
     local part="$glycin_so.part.$$.${BASHPID:-$$}"
     # shellcheck disable=SC2086
-    if ! aarch64-linux-gnu-gcc $common_c_flags $common_ld_flags -shared -fPIC \
+    if ! "$cc" $common_c_flags $common_ld_flags -shared -fPIC \
         -o "$part" "$repo/scripts/sdr/glycin-warmup.c" \
         "${gtk_cflags[@]}" "${gtk_libs[@]}" -ldl; then
         rm -f -- "$part"
@@ -686,12 +714,16 @@ build_gpredict() {
         "$gp_tar" sha256 f4e6967cb2eeb6d74b8e8208c90dc8f4b1c00955ae1049753ad8352c927e54a3
     mkdir -p "$twork/src" "$twork/pkg"
     bsdtar -xf "$gp_tar" -C "$twork/src"
+    local configure_build
+    configure_build=$(gcc -dumpmachine)
+    # Force cross/sysroot configure checks even on an ARM64 host: never use Ubuntu target libraries.
+    if [[ $host_arch == aarch64 ]]; then configure_build=aarch64-pc-linux-gnu; fi
     (
         cd "$twork/src/gpredict-2.6"
         CC="$gpredict_cc" \
         CFLAGS="$common_c_flags" \
         LDFLAGS="$common_ld_flags" \
-        ./configure --host=aarch64-linux-gnu --build="$(gcc -dumpmachine)" --prefix=/usr
+        ./configure --host=aarch64-linux-gnu --build="$configure_build" --prefix=/usr
         make -j"$target_jobs"
         make DESTDIR="$twork/pkg" install
     )
@@ -752,19 +784,19 @@ build_mepo() {
         "https://git.sr.ht/~mil/mepo/archive/$mepo_ver.tar.gz" \
         "$mepo_tar" sha512 ef45de275e46c25ba4aedf6a27298c6b0ce5c751bd0680d37dca81baf86f059be05574d0655013ba405d45d958b1fef3d795050efa2db4fad6ca7f47aa577cb7
 
-    local zig_dir="$build/tools/zig-$zig_ver"
+    local zig_dir="$build/tools/zig-$host_arch-$zig_ver"
     local zig_bin="$zig_dir/zig"
     if [[ ! -x $zig_bin ]]; then
-        local zig_tar="$dl/zig-x86_64-linux-$zig_ver.tar.xz"
+        local zig_tar="$dl/zig-$host_arch-linux-$zig_ver.tar.xz"
         download_verified \
-            "https://ziglang.org/download/$zig_ver/zig-x86_64-linux-$zig_ver.tar.xz" \
-            "$zig_tar" sha256 24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+            "https://ziglang.org/download/$zig_ver/zig-$host_arch-linux-$zig_ver.tar.xz" \
+            "$zig_tar" sha256 "$zig_sha"
         mkdir -p "$build/tools"
         local zig_tmp
         zig_tmp=$(mktemp -d "$build/tools/zig-$zig_ver.part.$$.${BASHPID:-$$}.XXXXXX")
         bsdtar -xf "$zig_tar" -C "$zig_tmp"
         if [[ ! -x $zig_bin ]]; then
-            if ! mv -T "$zig_tmp/zig-x86_64-linux-$zig_ver" "$zig_dir" 2>/dev/null; then
+            if ! mv -T "$zig_tmp/zig-$host_arch-linux-$zig_ver" "$zig_dir" 2>/dev/null; then
                 if [[ ! -x $zig_bin ]]; then
                     rm -rf -- "$zig_tmp"
                     printf 'Failed to install persistent zig at %s\n' "$zig_dir" >&2
@@ -878,10 +910,10 @@ set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(CMAKE_SYSROOT "$sysroot")
 set(CMAKE_FIND_ROOT_PATH "$sysroot")
-set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
-set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
-set(CMAKE_AR aarch64-linux-gnu-ar)
-set(CMAKE_RANLIB aarch64-linux-gnu-ranlib)
+set(CMAKE_C_COMPILER "$cc")
+set(CMAKE_CXX_COMPILER "$cxx")
+set(CMAKE_AR "$ar")
+set(CMAKE_RANLIB "$ranlib")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
@@ -968,12 +1000,15 @@ else
         fi
         if (( rc != 0 )); then
             printf 'Package build failed: %s (exit %d)\n' "${done_name:-unknown}" "$rc" >&2
+            # Stop scheduling new targets, but let active targets finish before
+            # removing their work directories. Killing just their wrapper PIDs
+            # can leave compiler grandchildren writing into deleted paths.
             for rem in "${!pid_name[@]}"; do
-                pkill -TERM -P "$rem" 2>/dev/null || true
-                kill "$rem" 2>/dev/null || true
-            done
-            for rem in "${!pid_name[@]}"; do
-                wait "$rem" 2>/dev/null || true
+                if wait "$rem"; then
+                    printf 'Package build completed: %s\n' "${pid_name[$rem]}"
+                else
+                    printf 'Package build also failed: %s\n' "${pid_name[$rem]}" >&2
+                fi
             done
             pid_name=()
             exit "$rc"
@@ -1026,14 +1061,19 @@ for bin in \
     "$work/verify/usr/bin/meshtasticd" \
     "$glycin_so"; do
     file -b "$bin" | grep -q 'ARM aarch64'
-    if ! ld_out=$(qemu-aarch64 "$sysroot/usr/lib/ld-linux-aarch64.so.1" \
+    if ! ld_out=$( "${target_exec[@]}" "$sysroot/usr/lib/ld-linux-aarch64.so.1" \
         --library-path "$verify_lib_path" --list "$bin" 2>&1) || grep -Fq 'not found' <<< "$ld_out"; then
         printf 'Unresolved ARM64 dependency in %s\n%s\n' "$bin" "$ld_out" >&2
         exit 1
     fi
 done
 
-qemu-aarch64 -L "$sysroot" "$mepo_root/usr/local/bin/mepo" -docmd >/dev/null
+if [[ $host_arch == x86_64 ]]; then
+    qemu-aarch64 -L "$sysroot" "$mepo_root/usr/local/bin/mepo" -docmd >/dev/null
+else
+    "$sysroot/usr/lib/ld-linux-aarch64.so.1" --library-path "$verify_lib_path" \
+        "$mepo_root/usr/local/bin/mepo" -docmd >/dev/null
+fi
 
 verify_tmp="$verify_stamp.part.$$.${BASHPID:-$$}"
 printf '%s\n' "$verify_digest" > "$verify_tmp"

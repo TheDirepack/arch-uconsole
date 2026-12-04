@@ -48,7 +48,11 @@ Environment overrides:
   UCONSOLE_ZSTD_THREADS      zstd compression threads (default: 4)
   UCONSOLE_SKIP_HOST_PREFETCH  Set non-empty to skip host pacman prefetch & attach cache.img
   UCONSOLE_SKIP_HOST_WHEELS    Set non-empty to skip host wheelhouse & stage raw chirp-src
-  UCONSOLE_SKIP_HOST_CROSS     Set non-empty to skip host ARM64 cross-compilation
+  UCONSOLE_SKIP_HOST_CROSS     Set non-empty to skip host ARM64 compilation
+  UCONSOLE_PREBUILT_DIR        Verified package/wheel bundle for Core staging
+  UCONSOLE_DISPOSABLE_BUILD    Set to 1 to consume checkpoints and prune package caches
+  UCONSOLE_FROZEN_SYNC         Set to 1 to require preloaded repository databases
+  UCONSOLE_VM_ACCEL            auto (default), tcg, or kvm on ARM64
 EOF
 }
 
@@ -147,6 +151,11 @@ done
 
 build=$(realpath -m "$build")
 output=$(realpath -m "$output")
+disposable=${UCONSOLE_DISPOSABLE_BUILD:-0}
+if [[ $disposable == 1 ]] && (( host_only || parallel_desktops || ${#profiles[@]} != 1 )); then
+    echo "Disposable builds require exactly one profile and no --host-only/--parallel." >&2
+    exit 2
+fi
 
 base_exists=0
 if [[ -s $build/cm4-common.img ]]; then
@@ -247,7 +256,7 @@ if (( dry_run )); then
 
     if [[ -n ${UCONSOLE_SKIP_HOST_CROSS:-} ]]; then
         cross_desc="disabled (UCONSOLE_SKIP_HOST_CROSS set)"
-    elif command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
+    elif { { [[ $(uname -m) == aarch64 ]] && command -v g++ >/dev/null 2>&1; } || { [[ $(uname -m) == x86_64 ]] && command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; }; }; then
         cross_desc="enabled (aarch64-linux-gnu-g++ detected)"
     else
         cross_desc="disabled (aarch64-linux-gnu-g++ not found)"
@@ -523,18 +532,38 @@ prepare_host_stage() (
             run_host_prefetch base "$stage_dir"
             ;;
         core)
-            if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1 && [[ -z ${UCONSOLE_SKIP_HOST_CROSS:-} ]]; then
+            local package_dir=
+            if [[ -n ${UCONSOLE_PREBUILT_DIR:-} ]]; then
+                package_dir="$UCONSOLE_PREBUILT_DIR/host-packages"
+                for pattern in yaml-cpp08-compat direwolf gpredict meshtasticd-bin sdrpp-git; do
+                    compgen -G "$package_dir/$pattern-*.pkg.tar.zst" >/dev/null || {
+                        echo "Missing prebuilt package: $pattern" >&2; return 1;
+                    }
+                done
+                test -s "$package_dir/libglycin-warmup.so"
+                test -s "$package_dir/mepo-rootfs/usr/local/bin/mepo"
+            elif { { [[ $(uname -m) == aarch64 ]] && command -v g++ >/dev/null 2>&1; } || { [[ $(uname -m) == x86_64 ]] && command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; }; } && [[ -z ${UCONSOLE_SKIP_HOST_CROSS:-} ]]; then
+                package_dir="$build/host-packages"
+                "$repo/scripts/images/host-build-packages" "$repo" "$build" "$package_dir"
+            fi
+            if [[ -n $package_dir ]]; then
                 mkdir -p "$stage_dir/sdr-pkgs"
-                "$repo/scripts/images/host-build-packages" "$repo" "$build" "$build/host-packages"
-                cp "$build/host-packages/"*.pkg.tar.zst "$stage_dir/sdr-pkgs/"
-                install -Dm755 "$build/host-packages/libglycin-warmup.so" "$rootfs/usr/local/lib/libglycin-warmup.so"
-                cp -a "$build/host-packages/mepo-rootfs/." "$rootfs/"
+                cp "$package_dir/"*.pkg.tar.zst "$stage_dir/sdr-pkgs/"
+                install -Dm755 "$package_dir/libglycin-warmup.so" "$rootfs/usr/local/lib/libglycin-warmup.so"
+                cp -a "$package_dir/mepo-rootfs/." "$rootfs/"
             fi
 
             run_host_prefetch core "$stage_dir"
 
             local chirp_version=20261127
-            if [[ -z ${UCONSOLE_SKIP_HOST_WHEELS:-} ]]; then
+            if [[ -n ${UCONSOLE_PREBUILT_DIR:-} ]]; then
+                for pattern in meshtastic pygpsclient yattag chirp; do
+                    compgen -G "$UCONSOLE_PREBUILT_DIR/wheel-stage/pip-wheels/$pattern-*.whl" >/dev/null || {
+                        echo "Missing prebuilt wheel: $pattern" >&2; return 1;
+                    }
+                done
+                cp -a "$UCONSOLE_PREBUILT_DIR/wheel-stage/." "$stage_dir/"
+            elif [[ -z ${UCONSOLE_SKIP_HOST_WHEELS:-} ]]; then
                 if [[ ! -x $repo/scripts/images/host-build-wheels ]]; then
                     printf 'Missing executable %s (set UCONSOLE_SKIP_HOST_WHEELS=1 to bypass)\n' \
                         "$repo/scripts/images/host-build-wheels" >&2
@@ -641,12 +670,17 @@ run_guest() (
     local stage_start=$SECONDS
     prepare_host_stage "$profile" "$stage_img"
     log_phase "host-stage:$profile" "$stage_start"
+    if [[ $disposable == 1 ]]; then
+        # Stage disk already contains these archives. Keep the frozen DBs.
+        rm -rf -- "$dl/pacman-pkg" "$dl/sysroot-pkgs"
+        df -h "$build"
+    fi
 
     touch "$run_dir/payload/has-stage"
     printf '%s\n' "$profile" > "$run_dir/payload/profile"
 
     local -a qemu_drives=(
-        -drive "file=$stage_img,if=none,id=stage,format=raw,readonly=on"
+        -drive "file=$stage_img,if=none,id=stage,format=raw"
         -device virtio-blk-device,drive=stage
     )
     if [[ -n ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
@@ -675,10 +709,20 @@ run_guest() (
     ) >> "$run_dir/initramfs"
 
     local vm_start=$SECONDS
+    local -a accel=(-cpu cortex-a72 -accel tcg,thread=multi,tb-size=512)
+    case ${UCONSOLE_VM_ACCEL:-auto} in
+        auto|kvm)
+            if [[ $(uname -m) == aarch64 && -r /dev/kvm && -w /dev/kvm ]]; then
+                accel=(-cpu host -accel kvm)
+            elif [[ ${UCONSOLE_VM_ACCEL:-auto} == kvm ]]; then
+                echo 'KVM requires accessible /dev/kvm on ARM64.' >&2; return 1
+            fi ;;
+        tcg) ;;
+        *) echo 'Invalid UCONSOLE_VM_ACCEL' >&2; return 2 ;;
+    esac
     local -a qemu_cmd=(
         timeout "${UCONSOLE_VM_TIMEOUT:-240m}" qemu-system-aarch64
-        -M virt -cpu cortex-a72
-        -accel tcg,thread=multi,tb-size=512
+        -M virt "${accel[@]}"
         -smp "$vm_cpus" -m "$vm_mem_mb"
         -display none -serial stdio -monitor none -no-reboot
         -kernel "$build/vmlinuz-virt" -initrd "$run_dir/initramfs"
@@ -695,7 +739,9 @@ run_guest() (
         "${qemu_cmd[@]}" < /dev/null 2>&1 | tee "$build/$profile.log"
     fi
     log_phase "vm:$profile" "$vm_start"
-    tr -d "\r" < "$build/$profile.log" | grep -x "UCONSOLE_IMAGE_BUILD_OK"
+    # A serial marker can be lost during guest shutdown. Require a durable
+    # success record and a clean staging filesystem instead.
+    bash "$repo/scripts/images/verify-guest-result" "$stage_img" "$profile"
 )
 
 # The upstream FAT32 partition starts at 1 MiB and spans 512 MiB.
@@ -750,12 +796,17 @@ build_desktop_profile() {
     local phase_start=$SECONDS
     local card="$build/cm4-$profile.img"
     local work_card="$build/cm4-$profile.work.img"
-    cp --reflink=auto --sparse=always "$build/cm4-core.img" "$work_card"
+    if [[ $disposable == 1 ]]; then
+        mv "$build/cm4-core.img" "$work_card"
+    else
+        cp --reflink=auto --sparse=always "$build/cm4-core.img" "$work_card"
+    fi
     run_guest "$profile" "$work_card"
     check_boot_partition "$work_card"
     mv "$work_card" "$card"
     log_phase "desktop:$profile" "$phase_start"
     package_image_output "$profile" "$card"
+    if [[ $disposable == 1 ]]; then rm -f -- "$card"; fi
 }
 
 if (( host_only )); then
@@ -797,7 +848,7 @@ if (( need_base_build )); then
     download "$base_url.sha256" "$build/cm4-base.img.zst.sha256"
     (cd "$build" && sha256sum -c <(awk '{print $1 "  cm4-base.img.zst"}' cm4-base.img.zst.sha256))
     if [[ ! -s $build/cm4-base.img ]]; then
-        zstd -d "$build/cm4-base.img.zst" -o "$build/cm4-base.img.part.$$"
+        zstd -d --sparse "$build/cm4-base.img.zst" -o "$build/cm4-base.img.part.$$"
         mv "$build/cm4-base.img.part.$$" "$build/cm4-base.img"
     fi
 fi
@@ -812,7 +863,12 @@ if (( need_base_build )); then
     if [[ ! -s $build/firmware/bootcode.bin ]]; then
         "$repo/scripts/fix-boot-firmware.sh" "$build/firmware"
     fi
-    cp --reflink=auto --sparse=always "$build/cm4-base.img" "$build/cm4-common.work.img"
+    if [[ $disposable == 1 ]]; then
+        rm -f -- "$build/cm4-base.img.zst"
+        mv "$build/cm4-base.img" "$build/cm4-common.work.img"
+    else
+        cp --reflink=auto --sparse=always "$build/cm4-base.img" "$build/cm4-common.work.img"
+    fi
     truncate -s "$image_size" "$build/cm4-common.work.img"
     printf ', +\n' | sfdisk -N 2 --no-reread "$build/cm4-common.work.img"
     mcopy -o -i "$build/cm4-common.work.img@@1048576" \
@@ -825,7 +881,11 @@ fi
 if (( need_core_build )); then
     core_start=$SECONDS
     core_card="$build/cm4-core.work.img"
-    cp --reflink=auto --sparse=always "$build/cm4-common.img" "$core_card"
+    if [[ $disposable == 1 ]]; then
+        mv "$build/cm4-common.img" "$core_card"
+    else
+        cp --reflink=auto --sparse=always "$build/cm4-common.img" "$core_card"
+    fi
     truncate -s "$image_size" "$core_card"
     printf ', +\n' | sfdisk -N 2 --no-reread "$core_card"
     patch_boot_config "$core_card"
@@ -837,6 +897,7 @@ fi
 
 if (( want_core )); then
     package_image_output core "$build/cm4-core.img"
+    if [[ $disposable == 1 ]]; then rm -f -- "$build/cm4-core.img"; fi
 fi
 
 if (( ${#desktop_profiles[@]} > 0 )); then
