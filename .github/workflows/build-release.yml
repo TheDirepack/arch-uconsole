@@ -1,0 +1,129 @@
+name: Build and publish CM4 images
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.target.outputs.commit }}
+    steps:
+      - name: Require a version tag and configured build runner
+        env:
+          TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BUILD_RUNNER: ${{ vars.IMAGE_BUILD_RUNNER }}
+        run: |
+          set -euo pipefail
+          [[ "$REF_TYPE" == tag && "$TAG" == v* ]] || {
+            echo "::error::Run this workflow against an existing v* tag."
+            exit 1
+          }
+          [[ -n "$BUILD_RUNNER" ]] || {
+            echo "::error::Set repository variable IMAGE_BUILD_RUNNER to a dedicated x86_64 Ubuntu runner with at least 100 GiB free disk."
+            exit 1
+          }
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release commit is on main
+        id: target
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$commit" origin/main
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Test release packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+          bash scripts/test-release-assets.sh
+
+  build-release:
+    needs: preflight
+    runs-on: ${{ vars.IMAGE_BUILD_RUNNER }}
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+      - name: Install host prerequisites
+        run: |
+          set -euo pipefail
+          [[ $(uname -m) == x86_64 ]]
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-user curl cpio dosfstools e2fsprogs mtools \
+            zstd util-linux fdisk libarchive-tools python3 python3-pip python3-wheel \
+            python3-setuptools python3-packaging systemd desktop-file-utils \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            cmake make pkg-config fakeroot git patch ninja-build xz-utils gh
+      - name: Allocate fresh build workspace
+        run: |
+          set -euo pipefail
+          available=$(df -B1 --output=avail "$GITHUB_WORKSPACE" | tail -1)
+          (( available >= 100 * 1024 * 1024 * 1024 )) || {
+            echo "::error::Insufficient disk space (requires 100 GiB free)."
+            exit 1
+          }
+          work=$(mktemp -d "$GITHUB_WORKSPACE/.release-work.XXXXXX")
+          {
+            echo "RELEASE_WORK=$work"
+            echo "UCONSOLE_BUILD_DIR=$work/build"
+            echo "UCONSOLE_IMAGE_DIR=$work/images"
+          } >> "$GITHUB_ENV"
+      - name: Build all three image profiles
+        run: |
+          bash scripts/build-desktop-images.sh --dry-run --no-raw core plasma-bigscreen niri-dux
+          bash scripts/build-desktop-images.sh --no-raw core plasma-bigscreen niri-dux
+      - name: Verify and stage release assets
+        run: bash scripts/prepare-release-assets.sh "$UCONSOLE_IMAGE_DIR" "$RELEASE_WORK/assets"
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # Never overwrite an existing published release or a partial draft.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists; inspect it before retrying."
+            exit 1
+          fi
+          # Reject a moved tag before creating the release.
+          git fetch --no-tags origin "refs/tags/$TAG"
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$COMMIT" ]]
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$TAG" --generate-notes
+          gh release upload "$TAG" "$RELEASE_WORK/assets/"* --repo "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+      - name: Save build logs
+        if: always() && env.RELEASE_WORK != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-build-logs
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Clean release workspace
+        if: always() && env.RELEASE_WORK != ''
+        run: |
+          case "$RELEASE_WORK" in
+            "$GITHUB_WORKSPACE"/.release-work.*) rm -rf -- "$RELEASE_WORK" ;;
+            *) exit 1 ;;
+          esac
