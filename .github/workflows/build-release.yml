@@ -3,7 +3,18 @@ name: Build and publish CM4 images
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'config/**'
+      - '.github/workflows/build-release.yml'
   workflow_dispatch:
+    inputs:
+      architecture:
+        description: Build host architecture (output is always ARM64)
+        type: choice
+        options: [arm64, x86_64]
+        default: arm64
 
 permissions:
   contents: read
@@ -17,113 +28,219 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      commit: ${{ steps.target.outputs.commit }}
+      runner: ${{ steps.target.outputs.runner }}
     steps:
-      - name: Require a version tag and configured build runner
-        env:
-          TAG: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          BUILD_RUNNER: ${{ vars.IMAGE_BUILD_RUNNER }}
-        run: |
-          set -euo pipefail
-          [[ "$REF_TYPE" == tag && "$TAG" == v* ]] || {
-            echo "::error::Run this workflow against an existing v* tag."
-            exit 1
-          }
-          [[ -n "$BUILD_RUNNER" ]] || {
-            echo "::error::Set repository variable IMAGE_BUILD_RUNNER to a dedicated x86_64 Ubuntu runner with at least 100 GiB free disk."
-            exit 1
-          }
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify release commit is on main
+      - name: Select host and validate release target
         id: target
+        env:
+          ARCH: ${{ inputs.architecture || 'arm64' }}
+          ARM_RUNNER: ${{ vars.IMAGE_BUILD_ARM_RUNNER || 'ubuntu-26.04-arm' }}
+          X86_RUNNER: ${{ vars.IMAGE_BUILD_X86_RUNNER || 'ubuntu-26.04' }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          commit=$(git rev-parse HEAD)
-          git merge-base --is-ancestor "$commit" origin/main
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-      - name: Test release packaging
+          case "$ARCH" in
+            arm64) echo "runner=$ARM_RUNNER" >> "$GITHUB_OUTPUT" ;;
+            x86_64) echo "runner=$X86_RUNNER" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$REF_TYPE" == tag ]]; then
+            [[ "$TAG" == v* ]]
+            git merge-base --is-ancestor HEAD origin/main
+          fi
+      - name: Check syntax and test release packaging
         run: |
           sudo apt-get update
           sudo apt-get install -y zstd
+          for script in scripts/build-desktop-images.sh scripts/images/host-build-packages scripts/images/host-prefetch-packages scripts/install-ci-dependencies.sh scripts/prepare-release-assets.sh scripts/test-release-assets.sh; do
+            bash -n "$script"
+          done
           bash scripts/test-release-assets.sh
 
-  build-release:
+  packages:
+    if: github.event_name != 'pull_request'
     needs: preflight
-    runs-on: ${{ vars.IMAGE_BUILD_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.preflight.outputs.runner }}
     timeout-minutes: 360
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.preflight.outputs.commit }}
           persist-credentials: false
-      - name: Install host prerequisites
+      - run: bash scripts/install-ci-dependencies.sh packages
+      - name: Freeze repository databases and build packages and wheels
         run: |
           set -euo pipefail
-          [[ $(uname -m) == x86_64 ]]
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            qemu-system-arm qemu-user curl cpio dosfstools e2fsprogs mtools \
-            zstd util-linux fdisk libarchive-tools python3 python3-pip python3-wheel \
-            python3-setuptools python3-packaging systemd desktop-file-utils \
-            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            cmake make pkg-config fakeroot git patch ninja-build xz-utils gh
-      - name: Allocate fresh build workspace
+          work="$RUNNER_TEMP/package-build"
+          mkdir -p "$work/bundle"
+          scripts/images/host-prefetch-packages "$GITHUB_WORKSPACE" "$work" sync-only "$work/sync-stage"
+          export UCONSOLE_FROZEN_SYNC=1
+          scripts/images/host-build-packages "$GITHUB_WORKSPACE" "$work" "$work/bundle/host-packages"
+          scripts/images/host-build-wheels "$GITHUB_WORKSPACE" "$work" "$work/bundle/wheel-stage"
+          # A tar archive preserves executable bits and symlinks across artifact storage.
+          tar -C "$work/bundle" -cf "$RUNNER_TEMP/package-bundle.tar" .
+          (cd "$RUNNER_TEMP" && sha256sum package-bundle.tar > package-bundle.tar.sha256)
+          mkdir "$RUNNER_TEMP/repo-snapshot"
+          cp "$work/downloads/pacman-sync/"*.db "$RUNNER_TEMP/repo-snapshot/"
+          (cd "$RUNNER_TEMP/repo-snapshot" && sha256sum ./*.db > SHA256SUMS)
+          rm -rf -- "$work"
+          df -h "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-bundle
+          path: |
+            ${{ runner.temp }}/package-bundle.tar
+            ${{ runner.temp }}/package-bundle.tar.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-snapshot
+          path: ${{ runner.temp }}/repo-snapshot/
+          if-no-files-found: error
+          retention-days: 3
+
+  core:
+    needs: [preflight, packages]
+    runs-on: ${{ needs.preflight.outputs.runner }}
+    timeout-minutes: 360
+    env:
+      UCONSOLE_DISPOSABLE_BUILD: '1'
+      UCONSOLE_FROZEN_SYNC: '1'
+      UCONSOLE_BUILD_DIR: ${{ runner.temp }}/image-build
+      UCONSOLE_IMAGE_DIR: ${{ runner.temp }}/images
+      UCONSOLE_PREBUILT_DIR: ${{ runner.temp }}/prebuilt
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/install-ci-dependencies.sh image
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-bundle
+          path: ${{ runner.temp }}/bundle-download
+      - uses: actions/download-artifact@v4
+        with:
+          name: repo-snapshot
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/downloads/pacman-sync
+      - name: Verify and extract build inputs
         run: |
           set -euo pipefail
-          available=$(df -B1 --output=avail "$GITHUB_WORKSPACE" | tail -1)
-          (( available >= 100 * 1024 * 1024 * 1024 )) || {
-            echo "::error::Insufficient disk space (requires 100 GiB free)."
-            exit 1
-          }
-          work=$(mktemp -d "$GITHUB_WORKSPACE/.release-work.XXXXXX")
-          {
-            echo "RELEASE_WORK=$work"
-            echo "UCONSOLE_BUILD_DIR=$work/build"
-            echo "UCONSOLE_IMAGE_DIR=$work/images"
-          } >> "$GITHUB_ENV"
-      - name: Build all three image profiles
+          (cd "$UCONSOLE_BUILD_DIR/downloads/pacman-sync" && sha256sum -c SHA256SUMS)
+          mkdir -p "$UCONSOLE_PREBUILT_DIR"
+          cd "$RUNNER_TEMP/bundle-download"
+          sha256sum -c package-bundle.tar.sha256
+          tar -xf package-bundle.tar -C "$UCONSOLE_PREBUILT_DIR"
+          rm -f package-bundle.tar
+      - name: Build shared Core
+        run: bash scripts/build-desktop-images.sh --no-raw core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-core
+          path: ${{ env.UCONSOLE_IMAGE_DIR }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-core
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  desktops:
+    needs: [preflight, core]
+    runs-on: ${{ needs.preflight.outputs.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [plasma-bigscreen, niri-dux]
+    env:
+      UCONSOLE_DISPOSABLE_BUILD: '1'
+      UCONSOLE_FROZEN_SYNC: '1'
+      UCONSOLE_BUILD_DIR: ${{ runner.temp }}/image-build
+      UCONSOLE_IMAGE_DIR: ${{ runner.temp }}/images
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/install-ci-dependencies.sh image
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-core
+          path: ${{ runner.temp }}/core-download
+      - uses: actions/download-artifact@v4
+        with:
+          name: repo-snapshot
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/downloads/pacman-sync
+      - name: Restore Core checkpoint
         run: |
-          bash scripts/build-desktop-images.sh --dry-run --no-raw core plasma-bigscreen niri-dux
-          bash scripts/build-desktop-images.sh --no-raw core plasma-bigscreen niri-dux
-      - name: Verify and stage release assets
-        run: bash scripts/prepare-release-assets.sh "$UCONSOLE_IMAGE_DIR" "$RELEASE_WORK/assets"
+          set -euo pipefail
+          (cd "$UCONSOLE_BUILD_DIR/downloads/pacman-sync" && sha256sum -c SHA256SUMS)
+          cd "$RUNNER_TEMP/core-download"
+          sha256sum -c uconsole-cm4-core.img.zst.sha256
+          zstd -d --sparse uconsole-cm4-core.img.zst -o "$UCONSOLE_BUILD_DIR/cm4-core.img"
+          rm -f uconsole-cm4-core.img.zst
+          df -h "$UCONSOLE_BUILD_DIR"
+      - name: Build desktop profile
+        run: bash scripts/build-desktop-images.sh --reuse-core --no-raw "$PROFILE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.profile }}
+          path: ${{ env.UCONSOLE_IMAGE_DIR }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.profile }}
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [core, desktops]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install verification tools
+        run: sudo apt-get update && sudo apt-get install -y zstd gh
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          COMMIT: ${{ needs.preflight.outputs.commit }}
         run: |
           set -euo pipefail
-          # Never overwrite an existing published release or a partial draft.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::Release already exists; inspect it before retrying."
             exit 1
           fi
-          # Reject a moved tag before creating the release.
           git fetch --no-tags origin "refs/tags/$TAG"
-          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$COMMIT" ]]
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$(git rev-parse HEAD)" ]]
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "$TAG" --generate-notes --notes "Flashable CM4 disk images. For split downloads, concatenate numbered parts in order and verify the original checksum before flashing. See docs/desktop-images.md."
-          gh release upload "$TAG" "$RELEASE_WORK/assets/"* --repo "$GITHUB_REPOSITORY"
+          # Download, verify and upload one profile at a time.
+          for profile in core plasma-bigscreen niri-dux; do
+            work=$(mktemp -d "$RUNNER_TEMP/release-$profile.XXXXXX")
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-$profile" --dir "$work/images"
+            bash scripts/prepare-release-assets.sh "$work/images" "$work/assets" "$profile"
+            gh release upload "$TAG" "$work/assets/"* --repo "$GITHUB_REPOSITORY"
+            rm -rf -- "$work"
+          done
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
-      - name: Save build logs
-        if: always() && env.RELEASE_WORK != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: image-build-logs
-          path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Clean release workspace
-        if: always() && env.RELEASE_WORK != ''
-        run: |
-          case "$RELEASE_WORK" in
-            "$GITHUB_WORKSPACE"/.release-work.*) rm -rf -- "$RELEASE_WORK" ;;
-            *) exit 1 ;;
-          esac
