@@ -7,7 +7,7 @@ alongside HackerGadgets AIO V2 hardware integration, a CM4-tuned SDR toolkit,
 Valve's optional SteamOS aarch64 preview repositories, and a lean optional
 security toolkit.
 
-- **Fork:** [`TheDirepack/omarchy-uconsole`](https://github.com/TheDirepack/omarchy-uconsole)
+- **Fork:** [`TheDirepack/arch-uconsole`](https://github.com/TheDirepack/arch-uconsole)
 - **Upstream origin:** [`laird/omarchy-uconsole`](https://github.com/laird/omarchy-uconsole), building on the original guide by [`DreadpiratePickles/omarchy-uconsole`](https://github.com/DreadpiratePickles/omarchy-uconsole)
 
 Tested on a ClockworkPi uConsole with a CM4 Rev 1.1 (4 GB), an AIO V2
@@ -110,6 +110,10 @@ Landlock sandbox requirement, fixing the clock and mirrors, and updating
 - `docs/` — Hardware, image, SDR, and tooling documentation.
 
 ---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build validation, hardware testing and pull request guidance.
 
 ## Credits
 
