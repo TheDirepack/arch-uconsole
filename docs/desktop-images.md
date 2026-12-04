@@ -243,3 +243,19 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
 | `UCONSOLE_SKIP_HOST_PREFETCH` | Non-empty skips host pacman prefetch and falls back to VM downloads with `cache.img` |
 | `UCONSOLE_SKIP_HOST_WHEELS` | Non-empty skips host wheelhouse and stages raw `chirp-src` for VM `pip` |
 | `UCONSOLE_SKIP_HOST_CROSS` | Non-empty skips native host ARM64 cross-compilation |
+
+## Shared desktop application shortcuts
+
+Left Alt is mapped to Super/Meta by keyd; Right Alt remains available. Both desktop images provide these defaults (user-overridable):
+
+| Shortcut | Niri + Dux | Plasma Bigscreen |
+|---|---|---|
+| Super+Return | Foot terminal | Konsole |
+| Super+B | Firefox | Firefox |
+| Super+E | Thunar | Dolphin |
+| Super+Shift+R | SDR++ (AIO V2) | SDR++ (AIO V2) |
+| Super+Shift+G | Gqrx (AIO V2) | Gqrx (AIO V2) |
+| Super+Shift+M | Mepo (AIO V2 GPS) | Mepo (AIO V2 GPS) |
+| Super+Shift+P | PyGPSClient | PyGPSClient |
+
+Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and seeds only missing terminal/browser/file-manager shortcuts. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for shared rail ownership and cleanup improvements. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.

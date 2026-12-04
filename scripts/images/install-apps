@@ -84,6 +84,22 @@ PORTALS
         systemctl --root=/ enable cups.socket
     fi
 elif [[ $profile == plasma ]]; then
+    # KGlobalAccel uses per-user application shortcut settings; do not
+    # overwrite any explicitly configured shortcuts in a reused image.
+    install -d -m755 -o alarm -g alarm /home/alarm/.config
+    shortcuts=/home/alarm/.config/kglobalshortcutsrc
+    while read -r desktop shortcut; do
+        current=$(runuser -u alarm -- kreadconfig6 --file "$shortcuts" \
+            --group services --group "$desktop" --key _launch --default __unset__)
+        if [[ $current == __unset__ ]]; then
+            runuser -u alarm -- kwriteconfig6 --file "$shortcuts" \
+                --group services --group "$desktop" --key _launch "$shortcut"
+        fi
+    done <<'SHORTCUTS'
+org.kde.konsole.desktop Meta+Return
+firefox.desktop Meta+B
+org.kde.dolphin.desktop Meta+E
+SHORTCUTS
     if [[ ! ( -L /etc/systemd/system/sockets.target.wants/cups.socket \
            && -e /etc/systemd/system/sockets.target.wants/cups.socket ) ]]; then
         systemctl --root=/ enable cups.socket

@@ -12,6 +12,10 @@ binds {
     Mod+Alt+L hotkey-overlay-title="Lock screen" { spawn "dms" "ipc" "call" "lock" "lock"; }
     Mod+B hotkey-overlay-title="Open Firefox" { spawn "firefox"; }
     Mod+E hotkey-overlay-title="Open file manager" { spawn "thunar"; }
+    Mod+Shift+R repeat=false hotkey-overlay-title="SDR++ (AIO V2)" { spawn "gio" "launch" "/usr/local/share/applications/uconsole-sdrpp-aio.desktop"; }
+    Mod+Shift+G repeat=false hotkey-overlay-title="Gqrx (AIO V2)" { spawn "gio" "launch" "/usr/local/share/applications/uconsole-gqrx-aio.desktop"; }
+    Mod+Shift+M repeat=false hotkey-overlay-title="Mepo (AIO V2 GPS)" { spawn "gio" "launch" "/usr/local/share/applications/uconsole-mepo-aio.desktop"; }
+    Mod+Shift+P repeat=false hotkey-overlay-title="PyGPSClient" { spawn "gio" "launch" "/usr/local/share/applications/uconsole-pygpsclient.desktop"; }
     Mod+Q repeat=false { close-window; }
     Mod+Left { focus-column-left; }
     Mod+Right { focus-column-right; }
