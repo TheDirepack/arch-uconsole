@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# One-time refresh after the installed image gains network access.
+set -euo pipefail
+
+state=${STATE_DIRECTORY:-/var/lib/uconsole}
+marker="$state/first-online-repos.done"
+[[ ! -e "$marker" ]] || exit 0
+
+# Do not block offline boot. A dispatcher event or timer retries later.
+if ! nm-online -q -t 5; then
+    echo 'Waiting for the first network connection.'
+    exit 0
+fi
+
+configured=$(pacman-conf --repo-list)
+has_repo() { grep -Fxq "$1" <<<"$configured"; }
+
+# SteamOS's aliased databases are served from an existing local mirror.
+# Refresh that mirror first; ordinary pacman then refreshes every enabled DB.
+if has_repo steam-core || has_repo steam-extra; then
+    systemctl start steamos-repos.service
+fi
+
+keyrings=(archlinuxarm-keyring)
+for repo in archlinuxcn arch4edu blackarch; do
+    if has_repo "$repo"; then
+        keyrings+=("$repo/$repo-keyring")
+    fi
+done
+
+# Refresh even if the image's DB timestamps appear current. The usual
+# Arch keyring-only bootstrap is intentional; no unattended full upgrade.
+# Keep pacman's normal signature checks and database locking.
+pacman -Syy --needed --noconfirm "${keyrings[@]}"
+
+# Record success only after all refresh/keyring operations succeed.
+mkdir -p "$state"
+date -u +%FT%TZ > "$marker"
+echo 'Initial repository refresh and keyring update complete. Run pacman -Syu before installing other packages.'
+systemctl --no-block stop uconsole-first-online-repos.timer || true

@@ -92,15 +92,52 @@ done
 sync_db uconsole-arch \
     "https://repo.wdk.kr/uconsole-arch/aarch64/uconsole-arch.db"
 
+# Freeze the extended repositories along with the existing ones. Base
+# provisioning remains on ALARM/uConsole until the target keyrings are ready.
+repo_configs=()
+all_repos=(core extra alarm aur uconsole-arch)
+if [[ $profile != base ]]; then
+    repo_configs=("$repo/config/steamos-aarch64-pacman.conf")
+    for r in archlinuxcn arch4edu blackarch; do
+        repo_configs+=("$repo/config/image/core/etc/pacman.d/uconsole-repos/$r.conf")
+    done
+    # Use the same pacman fragments for the host cache and the target config.
+    # SteamOS publishes core.db/extra.db under aliased local repository names;
+    # its CacheServer is the upstream package URL.
+    python3 - "${repo_configs[@]}" > "$work/repo-urls.tsv" <<'PY_URLS'
+import sys
+from pathlib import Path
+for path in sys.argv[1:]:
+    name = None
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            name = line[1:-1]
+        elif name and "=" in line:
+            key, value = (s.strip() for s in line.split("=", 1))
+            if key in ("Server", "CacheServer") and value.startswith("https://"):
+                url = value.replace("$arch", "aarch64").replace("$repo", name).rstrip("/")
+                db = name.removeprefix("steam-") if name.startswith("steam-") else name
+                print(name, url, f"{url}/{db}.db", sep="\t")
+PY_URLS
+    while IFS=$'\t' read -r r; do
+        mapfile -t urls < <(awk -F '\t' -v r="$r" '$1 == r {print $3}' "$work/repo-urls.tsv")
+        sync_db "$r" "${urls[@]}"
+        all_repos+=("$r")
+    done < <(cut -f1 "$work/repo-urls.tsv" | awk '!seen[$0]++')
+else
+    : > "$work/repo-urls.tsv"
+fi
+
 if [[ $profile == sync-only ]]; then
     exit 0
 fi
 
-for r in core extra alarm aur uconsole-arch; do
+for r in "${all_repos[@]}"; do
     install -Dm644 "$sync_cache/$r.db" "$stage_dir/pacman-sync/$r.db"
 done
 
-python3 - "$repo" "$sync_cache" "$pkg_cache" "$stage_dir/pacman-pkg" "$profile" "$work/unit-pkgs.tsv" <<'PY'
+python3 - "$repo" "$sync_cache" "$pkg_cache" "$stage_dir/pacman-pkg" "$profile" "$work/unit-pkgs.tsv" "$work/repo-urls.tsv" <<'PY'
 import concurrent.futures
 import hashlib
 import os
@@ -111,10 +148,16 @@ import sys
 import tarfile
 import threading
 
-repo_dir, sync_cache, pkg_cache, stage_pkg_dir, profile, unit_tsv_path = sys.argv[1:7]
+repo_dir, sync_cache, pkg_cache, stage_pkg_dir, profile, unit_tsv_path, repo_urls_path = sys.argv[1:8]
 
 ALARM_REPOS = ('core', 'extra', 'alarm', 'aur')
-ALL_REPOS = ALARM_REPOS + ('uconsole-arch',)
+BASE_REPOS = ALARM_REPOS + ('uconsole-arch',)
+extra_urls = {}
+with open(repo_urls_path, encoding='utf-8') as f:
+    for line in f:
+        name, url, _ = line.rstrip('\n').split('\t')
+        extra_urls.setdefault(name, []).append(url)
+ALL_REPOS = BASE_REPOS + tuple(extra_urls)
 ALARM_MIRRORS = (
     'https://mirrors.dotsrc.org/archlinuxarm/aarch64',
     'https://mirrors.nju.edu.cn/archlinuxarm/aarch64',
@@ -309,7 +352,9 @@ def resolve(roots, pre_seen=()):
             if base_req in preferred and preferred[base_req] in cands:
                 chosen = preferred[base_req]
             else:
-                scands = sorted(set(cands))
+                # Additional repositories must not change existing virtual
+                # provider choices merely because their package names sort first.
+                scands = sorted(set(cands), key=lambda c: (dbs[c]['repo'] not in BASE_REPOS, c))
                 chosen = next((c for c in scands if c in preferred.values()), scands[0])
             mark_pkg(chosen)
 
@@ -377,6 +422,8 @@ def curl_download(url, dest, max_time=300, retries=3):
 def pkg_urls(info):
     repo_name = info['repo']
     fn = info['filename']
+    if repo_name in extra_urls:
+        return [f"{url}/{fn}" for url in extra_urls[repo_name]]
     if repo_name == 'uconsole-arch':
         return [f"{UCONSOLE_MIRROR}/{fn}"]
     return [f"{m}/{repo_name}/{fn}" for m in ALARM_MIRRORS]
@@ -416,7 +463,7 @@ def ensure_package(pkg_name):
 
     sig_dest = dest + '.sig'
     if not (os.path.isfile(sig_dest) and os.path.getsize(sig_dest) > 0):
-        if info['repo'] != 'uconsole-arch' or info['pgpsig']:
+        if info['repo'] not in ('uconsole-arch', 'steam-core', 'steam-extra') or info['pgpsig']:
             for url in urls:
                 sig_tmp = None
                 try:
@@ -504,6 +551,13 @@ Include = /etc/pacman.d/mirrorlist
 SigLevel = Optional TrustAll
 Server = https://repo.wdk.kr/uconsole-arch/\$arch
 EOF
+    if (( ${#repo_configs[@]} )); then
+        printf '\n' >> "$out_conf"
+        for conf in "${repo_configs[@]}"; do
+            cat "$conf" >> "$out_conf"
+            printf '\n' >> "$out_conf"
+        done
+    fi
 }
 
 write_pacman_conf "$stage_dir/build-pacman.conf" "/run/image-build/stage/pacman-hooks/"

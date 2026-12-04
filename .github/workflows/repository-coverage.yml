@@ -1,0 +1,52 @@
+name: Native repository coverage
+on:
+  pull_request:
+    paths:
+      - 'scripts/audit-package-repos.py'
+      - 'scripts/test-audit-package-repos.py'
+      - '.github/workflows/repository-coverage.yml'
+      - 'scripts/install-supplemental-repos.sh'
+      - 'scripts/test-first-online-repos.sh'
+      - 'config/image/core/usr/local/libexec/uconsole-first-online-repos'
+      - 'config/image/core/etc/NetworkManager/dispatcher.d/**'
+      - 'config/image/core/etc/systemd/system/uconsole-first-online-repos.*'
+      - 'config/image/core/etc/pacman.d/uconsole-repos/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coverage:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test package database parsing and coverage
+        run: python3 scripts/test-audit-package-repos.py
+      - name: Test first-online refresh and retry behavior
+        run: bash scripts/test-first-online-repos.sh
+      - name: Verify upstream keyring staging
+        run: |
+          bash -n scripts/install-supplemental-repos.sh
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          scripts/install-supplemental-repos.sh --stage "$work"
+          for name in archlinuxcn arch4edu blackarch; do
+            test -s "$work/etc/pacman.d/uconsole-repos/$name.conf"
+            test -s "$work/usr/share/uconsole-repos/keyrings/$name.gpg"
+            test -s "$work/usr/share/uconsole-repos/keyrings/$name-trusted"
+            test -f "$work/usr/share/uconsole-repos/keyrings/$name-revoked"
+          done
+      - name: Compare package databases
+        run: python3 scripts/audit-package-repos.py --output repository-coverage.md
+      - name: Report coverage
+        if: always()
+        run: |
+          if test -f repository-coverage.md; then cat repository-coverage.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repository-coverage
+          path: repository-coverage.md
+          if-no-files-found: ignore
