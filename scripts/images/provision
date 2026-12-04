@@ -115,12 +115,40 @@ ZRAM
         systemctl --root=/ enable keyd.service NetworkManager.service
     fi
     systemctl --root=/ disable sshd.service
-    usermod -aG wheel alarm
+    # Convert the pristine base-image account into account-creation defaults.
+    # Do not ship its password, home contents, or a pre-created login.
+    defaults=/usr/share/uconsole/user-defaults
+    install -d -m755 "$defaults"
+    alarm_entry=$(getent passwd alarm)
+    IFS=: read -r alarm_name _ alarm_uid _ _ alarm_home alarm_shell <<< "$alarm_entry"
+    [[ $alarm_name == alarm && $alarm_uid -ge 1000 && $alarm_home == /home/alarm ]]
+    [[ -x $alarm_shell ]]
+    printf '%s\n' "$alarm_shell" > "$defaults/shell"
+    primary_group=$(id -gn alarm)
+    read -r -a inherited_groups <<< "$(id -Gn alarm)"
+    {
+        printf '%s\n' wheel
+        for group in "${inherited_groups[@]}"; do
+            [[ $group == "$primary_group" ]] || printf '%s\n' "$group"
+        done
+    } | sort -u > "$defaults/groups"
+    # /etc/skel is the base's normal home template. Preserve the known
+    # shell defaults from the stock alarm home, never credentials or caches.
+    for name in .bashrc .bash_profile .bash_logout .profile .zshrc; do
+        if [[ -f /home/alarm/$name && ! -L /home/alarm/$name ]]; then
+            install -Dm644 "/home/alarm/$name" "/etc/skel/$name"
+        fi
+    done
+    userdel -r alarm
+    if getent passwd alarm >/dev/null; then
+        echo 'The original image account was not removed.' >&2
+        exit 1
+    fi
     chown root:root /etc/sudoers.d/10-wheel
     chmod 0440 /etc/sudoers.d/10-wheel
     visudo -cf /etc/sudoers
     passwd -l root
-    chage -d 0 alarm
+    # No login account is available until first-boot setup creates one.
     # The device generates its own machine ID and SSH host keys.
     truncate -s 0 /etc/machine-id
     rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
@@ -157,9 +185,11 @@ elif [[ $profile == core ]]; then
         systemctl --root=/ enable chronyd.service gpsd.socket gpsd.service
     fi
     # Fresh-image setup runs on the device before the normal login screen.
-    # The native password expiry remains a fallback if setup is interrupted.
+    # Account creation is required before the first normal login.
     test -x /usr/local/libexec/uconsole-first-boot
-    for command in passwd getent tzselect timedatectl nmtui nm-online flock; do
+    test -s /usr/share/uconsole/user-defaults/groups
+    test -s /usr/share/uconsole/user-defaults/shell
+    for command in useradd passwd getent tzselect timedatectl nmtui nm-online flock; do
         command -v "$command" >/dev/null
     done
     systemctl --root=/ enable uconsole-first-boot.service

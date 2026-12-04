@@ -16,14 +16,46 @@ flock -n 9 || { echo 'Setup is already running.' >&2; exit 1; }
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-# A fresh image's alarm password is expired by provisioning. Query only
-# whether a usable password has been set, never print or store its hash.
+# Required first account: no suggested username or default password.
+# Save the selected name before creating it so interruption can resume.
+defaults=${UCONSOLE_ACCOUNT_DEFAULTS:-/usr/share/uconsole/user-defaults}
+account_file="$state/first-boot-setup.account"
+valid_username() { [[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ && $1 != root ]]; }
 password_ready() {
-    getent shadow alarm | awk -F: '
+    getent shadow "$username" | awk -F: '
         $2 != "" && $2 !~ /^[!*]/ && $3 ~ /^[0-9]+$/ && $3 > 0 { ok = 1 }
         END { exit !ok }
     '
 }
+account_ready() {
+    local entry name uid home primary shell
+    entry=$(getent passwd "$username") || return 1
+    IFS=: read -r name _ uid _ _ home shell <<< "$entry"
+    primary=$(id -gn "$username") || return 1
+    [[ $name == "$username" && $uid -ge 1000 && $home == "/home/$username" &&
+       $primary == "$username" && -d $home && ! -L $home ]]
+}
+create_account() {
+    local group group_csv shell
+    local -a groups=()
+    local -A seen=()
+    IFS= read -r shell < "$defaults/shell"
+    [[ $shell == /* && -x $shell ]]
+    while IFS= read -r group; do
+        [[ -n $group ]] || continue
+        getent group "$group" >/dev/null
+        if [[ ! ${seen[$group]+exists} ]]; then
+            seen[$group]=1
+            groups+=("$group")
+        fi
+    done < "$defaults/groups"
+    [[ ${seen[wheel]+exists} && ${seen[gpio]+exists} &&
+       ${seen[uucp]+exists} && ${seen[rtlsdr]+exists} ]]
+    group_csv=$(IFS=,; printf '%s' "${groups[*]}")
+    useradd -m -U -s "$shell" -G "$group_csv" "$username"
+    account_ready
+}
+
 
 # A skipped optional step is an explicit choice. Quit/EOF leaves it pending
 # so the user can resume on a later boot. No shell escape or password input
@@ -45,12 +77,42 @@ ask() {
 printf '\n=== uConsole first-boot setup ===\n'
 printf 'Set up this installed image. Optional steps work offline or can be skipped.\n\n'
 
+printf '1. Create your account (required).\n'
+if [[ -e $account_file ]]; then
+    IFS= read -r username < "$account_file"
+    valid_username "$username" || { echo 'Invalid saved account name.' >&2; exit 1; }
+else
+    while true; do
+        printf 'Choose a username: '
+        IFS= read -r username || { echo 'Account setup is required; reboot to resume.' >&2; exit 1; }
+        if ! valid_username "$username"; then
+            echo 'Use 1-31 lowercase letters, digits, underscores or hyphens; start with a letter or underscore.'
+        elif getent passwd "$username" >/dev/null || getent group "$username" >/dev/null ||
+             [[ -e /home/$username || -L /home/$username ]]; then
+            echo 'That username is already in use. Choose another.'
+        else
+            printf '%s\n' "$username" > "$account_file.new"
+            mv "$account_file.new" "$account_file"
+            break
+        fi
+    done
+fi
+if getent passwd "$username" >/dev/null; then
+    account_ready || { echo 'Saved account does not match the expected local account.' >&2; exit 1; }
+else
+    # Never adopt a different existing account, group or home directory.
+    if getent group "$username" >/dev/null || [[ -e /home/$username || -L /home/$username ]]; then
+        echo 'Account creation was interrupted with conflicting state; repair or reimage.' >&2
+        exit 1
+    fi
+    create_account
+fi
 if ! password_ready; then
-    printf '1. Choose a new password for alarm (required; input is hidden).\n'
-    passwd alarm
+    printf 'Choose a password for %s (required; input is hidden).\n' "$username"
+    passwd "$username"
     password_ready || { echo 'Password is still unset or expired.' >&2; exit 1; }
 else
-    printf '1. Account password already configured.\n'
+    printf 'Account %s already configured.\n' "$username"
 fi
 
 if [[ ! -e "$state/first-boot-setup.timezone" ]]; then
@@ -77,7 +139,7 @@ if [[ ! -e "$state/first-boot-setup.network" ]]; then
     touch "$state/first-boot-setup.network"
 fi
 
-printf '\nSetup complete. Log in as alarm with your new password.\n'
+printf '\nSetup complete. Log in as %s with your password.\n' "$username"
 printf 'Repositories are configured by the image. Use normal pacman -Syu for system updates.\n'
 printf 'Security tools and hardware settings can be configured after login.\n'
 # A completion marker is created only after all required and optional

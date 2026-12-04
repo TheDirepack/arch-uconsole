@@ -617,10 +617,10 @@ SCRIPT
             run_host_prefetch niri-dux "$stage_dir"
             stage_dux_host "$rootfs"
             cp -a "$repo/config/image/niri/." "$rootfs/"
-            install -Dm644 "$repo/scripts/images/niri.kdl" "$rootfs/home/alarm/.config/niri/config.kdl"
-            install -Dm644 "$repo/scripts/images/niri-mimeapps.list" "$rootfs/home/alarm/.config/mimeapps.list"
+            install -Dm644 "$repo/scripts/images/niri.kdl" "$rootfs/etc/skel/.config/niri/config.kdl"
+            install -Dm644 "$repo/scripts/images/niri-mimeapps.list" "$rootfs/etc/skel/.config/mimeapps.list"
             install -Dm644 "$repo/config/keyring/org.freedesktop.secrets.service" \
-                "$rootfs/home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service"
+                "$rootfs/etc/skel/.local/share/dbus-1/services/org.freedesktop.secrets.service"
             install -d "$rootfs/etc"
             printf 'niri-dux\n' > "$rootfs/etc/uconsole-image-profile"
             ;;

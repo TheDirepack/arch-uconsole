@@ -66,7 +66,15 @@ if [[ ! ( -L /etc/systemd/system/sysinit.target.wants/aio-rtc-fix.service \
 fi
 getent group gpio >/dev/null || groupadd -r gpio
 getent group rtlsdr >/dev/null || groupadd -r rtlsdr
-usermod -aG gpio,uucp,rtlsdr alarm
+# The first-boot account receives these hardware groups along with the
+# original image's supplementary groups and wheel.
+defaults=/usr/share/uconsole/user-defaults/groups
+test -s "$defaults"
+{
+    cat "$defaults"
+    printf '%s\n' gpio uucp rtlsdr
+} | sort -u > "$defaults.new"
+mv "$defaults.new" "$defaults"
 if [[ ! ( -L /etc/systemd/user/timers.target.wants/aio-reap.timer \
        && -e /etc/systemd/user/timers.target.wants/aio-reap.timer ) ]]; then
     systemctl --global enable aio-reap.timer

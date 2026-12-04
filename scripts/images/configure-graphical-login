@@ -8,7 +8,6 @@ case $1 in
             install -d -m755 /etc/plasmalogin.conf.d
             cat > /etc/plasmalogin.conf.d/10-uconsole.conf <<'CONFIG'
 [Greeter]
-PreselectedUser=alarm
 PreselectedSession=plasma-bigscreen-wayland.desktop
 CONFIG
         fi
@@ -56,7 +55,7 @@ CONFIG
             /var/cache/dms-greeter/.local /var/cache/dms-greeter/.local/state
         if [[ ! -s /var/cache/dms-greeter/.local/state/memory.json ]]; then
             cat > /var/cache/dms-greeter/.local/state/memory.json <<'CONFIG'
-{"lastSuccessfulUser":"alarm","lastSessionId":"/usr/share/wayland-sessions/niri.desktop","lastSessionDesktopId":"niri"}
+{"lastSuccessfulUser":"","lastSessionId":"/usr/share/wayland-sessions/niri.desktop","lastSessionDesktopId":"niri"}
 CONFIG
         fi
         chown -R greeter:greeter /var/cache/dms-greeter

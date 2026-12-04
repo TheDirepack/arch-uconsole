@@ -6,9 +6,12 @@ on VT1, with no root autologin and no graphical dependency.
 
 ## Flow
 
-1. Set a new password for the existing `alarm` account using `passwd`.
-   If the password is already configured, leave it unchanged. Keep the root
-   account locked and preserve the existing home directory and desktop setup.
+1. Choose a username and password using native `useradd` and `passwd`.
+   No username is preselected and no default password is shipped. The
+   pristine stock account is removed during image provisioning. The new
+   account inherits its shell and supplementary groups, plus wheel, GPIO,
+   serial and RTL-SDR access. Profile-specific desktop defaults are installed
+   in `/etc/skel` and copied into the new home by useradd. Root remains locked.
 2. Optionally select timezone using the standard `tzselect` and apply it with
    `timedatectl`.
 3. Optionally connect to Wi-Fi using NetworkManager's existing `nmtui connect`.
@@ -21,12 +24,15 @@ An interrupted step is retried on the next boot, but completed or explicitly
 skipped steps are preserved under /var/lib/uconsole/. After successful
 completion, first-boot-setup.done prevents the wizard from running again.
 
-The setup service is enabled only during fresh image provisioning. It waits
-at most 15 minutes before normal boot can proceed. On failure, the original
-password-expiration policy remains the fallback. After an authenticated
-console login, run `sudo /usr/local/libexec/uconsole-first-boot` to resume
-pending setup. Do not restart the systemd service from a graphical session,
-because it owns VT1 during boot.
+The setup service is enabled only during fresh image provisioning and waits
+for user input without a timeout. A local account is required before normal
+login: if the account step fails or is interrupted, reboot to resume. The
+selected username is saved in root-owned state before creation; an existing
+matching account is reused on resume, without resetting its password. Username
+collisions and unexpected partial account state fail closed. Once the account
+is configured, optional steps can be skipped or quit. After authenticated
+login, run `sudo /usr/local/libexec/uconsole-first-boot` to resume pending setup.
+Do not restart the systemd service from a graphical session because it owns VT1.
 
 Security-tool installation and AIO service reconfiguration remain separate,
 explicit post-login tasks. The wizard does not alter GPIO rail ownership or
@@ -38,7 +44,7 @@ of this wizard and starts when NetworkManager connects.
 
 - [Manjaro ARM OEM setup](https://wiki.manjaro.org/index.php?title=Manjaro-ARM):
   closest flow; its image-specific user and autologin handling is unsuitable as
-  a drop-in for the existing alarm account. Current OEM script source could not
+  a drop-in for this image's account and service defaults. Current OEM script source could not
   be retrieved during review, so reuse of individual functions is unverified.
 - [systemd-firstboot](https://man.archlinux.org/man/systemd-firstboot.1.en):
   reusable early-boot configuration for unset locale/timezone/root settings,
@@ -64,8 +70,7 @@ new account, time and Wi-Fi configuration implementations.
 
 Run `sudo bash scripts/test-first-boot.sh` in a disposable CI runner or
 development VM. It substitutes mock account/network/time commands and checks
-offline setup, successful completion, password failure, resume, timeout-like
-cancellation and existing configuration. It does not touch actual credentials.
+offline setup, successful completion, password failure, resume, cancellation, username validation, collisions and existing configuration. It does not touch actual credentials.
 Full ARM64 image CI checks native command availability and offline service
 enablement. Actual VT1/display-manager handoff, password entry, Wi-Fi
 association and handheld readability still require boot testing.

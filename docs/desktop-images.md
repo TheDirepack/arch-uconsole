@@ -59,7 +59,7 @@ installed package manifest in `/etc/uconsole-image-packages.txt`.
   Okular, Ark, Spectacle, etc.), Haruna, `breeze-plymouth`, `plymouth-kcm`,
   `fwupd`, `cups` + `cups-browsed`, `kwayland-integration`, `phonon-qt6-vlc`,
   `tesseract-data-eng`, and `xsettingsd`.
-- Configures `plasmalogin` with `alarm` and `plasma-bigscreen-wayland.desktop`
+- Configures `plasmalogin` with `plasma-bigscreen-wayland.desktop`
   preselected, plus `/etc/xdg/autostart/uconsole-rotate-panel.desktop` to rotate
   `DSI-1` right via `kscreen-doctor`.
 
@@ -76,7 +76,7 @@ installed package manifest in `/etc/uconsole-image-packages.txt`.
   `cups-browsed`, and `ddcutil` for external monitors.
 - Installs checksum-pinned ARM64 releases for Dux companions (`dsearch`,
   `dcal`, `dfiles`, `dgop`). `dsearch` starts with the graphical session to
-  index `/home/alarm`; calendar sync requires configuring an account in Dux
+  index the new user's home; calendar sync requires configuring an account in Dux
   Calendar.
 - Configures `greetd` + `dms-greeter` with `DSI-1` rotated `270` degrees.
 
@@ -117,19 +117,16 @@ speaker amplifier `gpio=11=op,dh`). The root filesystem fills the 28 GiB image.
    after first boot.
 
 3. **Complete first-boot setup:** All three images show a keyboard-friendly
-   console setup before the normal login. Choose a new password for `alarm`,
-   optionally set your timezone, and optionally connect to Wi-Fi. You can
-   skip the optional steps or quit and resume on a later boot.
-   - The `root` account remains locked. Setup uses native `passwd` and
-     NetworkManager; it does not enable root autologin, open a root shell, or
-     store passwords itself.
-   - If setup is interrupted, the original expired-password policy remains
-     active. On the desktop images, use `Ctrl+Right Alt+F2` to reach a console
-     login if the graphical greeter cannot handle the expired password.
-     Sign in as `alarm` with the initial password `alarm`, change it, and
-     run `sudo chvt 1` to return to the greeter.
-   - See [first-boot setup](first-boot-setup.md) for resume, offline operation
-     and troubleshooting.
+   console setup before normal login. Choose your own username and password,
+   optionally set timezone and connect to Wi-Fi.
+   - No default username or password. The original stock account is removed
+     while building the image. Root stays locked.
+   - The new account inherits the stock user's shell, supplementary groups,
+     wheel/sudo and AIO hardware access, and the profile's `/etc/skel` defaults.
+   - After creating an account, optional steps can be skipped or resumed.
+     If account creation is interrupted, reboot to resume; there is no stock
+     login to fall back to.
+   - See [first-boot setup](first-boot-setup.md) for details.
 
 4. **Network, SSH, and time:**
    - Connect to Wi-Fi from the desktop or with `nmcli device wifi connect "SSID" --ask`.

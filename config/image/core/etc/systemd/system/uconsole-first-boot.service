@@ -18,7 +18,7 @@ TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
-TimeoutStartSec=15min
+TimeoutStartSec=infinity
 
 [Install]
 WantedBy=multi-user.target
