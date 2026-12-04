@@ -256,7 +256,7 @@ if (( dry_run )); then
 
     if [[ -n ${UCONSOLE_SKIP_HOST_CROSS:-} ]]; then
         cross_desc="disabled (UCONSOLE_SKIP_HOST_CROSS set)"
-    elif command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
+    elif { { [[ $(uname -m) == aarch64 ]] && command -v g++ >/dev/null 2>&1; } || { [[ $(uname -m) == x86_64 ]] && command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; }; }; then
         cross_desc="enabled (aarch64-linux-gnu-g++ detected)"
     else
         cross_desc="disabled (aarch64-linux-gnu-g++ not found)"
@@ -542,7 +542,7 @@ prepare_host_stage() (
                 done
                 test -s "$package_dir/libglycin-warmup.so"
                 test -s "$package_dir/mepo-rootfs/usr/local/bin/mepo"
-            elif command -v aarch64-linux-gnu-g++ >/dev/null 2>&1 && [[ -z ${UCONSOLE_SKIP_HOST_CROSS:-} ]]; then
+            elif { { [[ $(uname -m) == aarch64 ]] && command -v g++ >/dev/null 2>&1; } || { [[ $(uname -m) == x86_64 ]] && command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; }; } && [[ -z ${UCONSOLE_SKIP_HOST_CROSS:-} ]]; then
                 package_dir="$build/host-packages"
                 "$repo/scripts/images/host-build-packages" "$repo" "$build" "$package_dir"
             fi
@@ -846,7 +846,7 @@ if (( need_base_build )); then
     download "$base_url.sha256" "$build/cm4-base.img.zst.sha256"
     (cd "$build" && sha256sum -c <(awk '{print $1 "  cm4-base.img.zst"}' cm4-base.img.zst.sha256))
     if [[ ! -s $build/cm4-base.img ]]; then
-        zstd -d --sparse "$build/cm4-base.img.zst" -o "$build/cm4-base.img.part.$"
+        zstd -d --sparse "$build/cm4-base.img.zst" -o "$build/cm4-base.img.part.$$"
         mv "$build/cm4-base.img.part.$$" "$build/cm4-base.img"
     fi
 fi
