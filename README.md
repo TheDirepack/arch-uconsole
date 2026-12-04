@@ -128,4 +128,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for build validation, hardware testing an
 
 ## License
 
-MIT
+[MIT](LICENSE). Third-party packages, firmware and other upstream material retain their respective licenses.
