@@ -1,59 +1,40 @@
 # Supplemental native pacman repositories
 
-This is a repository-level coverage review, not an individual package certification scheme. Keep Arch Linux ARM and uconsole-arch ahead of supplemental repositories, and use normal pacman installs and upgrades. SteamOS remains available by default. Do not introduce another package manager or convert packages.
+Core, Plasma Bigscreen and Niri + Dux enable Arch Linux CN, Arch4edu and BlackArch alongside the existing Arch Linux ARM, uConsole and SteamOS repositories. They are ordinary native pacman sources, not another package manager. No bulk tool installation or package whitelist is introduced. Native repository ordering keeps the established sources first; pacman performs normal dependency/signature checks. Independent repositories can still have incompatible dependencies or replacement packages, so review transactions before confirming.
 
-## Coverage and selection
+## Why these sources?
 
-The [coverage workflow](../.github/workflows/repository-coverage.yml) downloads only the current repository DBs, compares distinct aarch64/any package names with ALARM core/extra/alarm/aur, uconsole-arch and the pinned SteamOS core/extra snapshot, and reports overlap, added names and names unique among candidate sources. It does not download, execute or individually test packages. Unavailable DBs are reported separately, not counted as empty. A name difference is evidence of potential coverage, not proof of ABI compatibility.
+The [repository coverage run](https://github.com/TheDirepack/arch-uconsole/actions/runs/47382719366) compared distinct aarch64/any names against the 14,223-name union of ALARM, uConsole and SteamOS on 2026-12-04. It measures potential coverage rather than individual binary compatibility.
 
-| Source | Assessment and decision |
-|---|---|
-| [Arch Linux CN](https://github.com/archlinuxcn/repo) | Broad AUR-derived application coverage. Native ARM64 mirror exists; prioritize. |
-| [BlackArch](https://www.blackarch.org/downloads.html) | Distinct security-tool collection, current signed ARM64 index. Offer as optional native repo. Do not install the entire collection. |
-| [arch4edu](https://github.com/arch4edu/arch4edu) | Live signed ARM64 package index, focused engineering/science/development packages rather than a second distribution. Consider alongside CN after measured overlap. |
-| [7Ji](https://github.com/7Ji/archrepo) | ALARM-specific media and SBC repository; useful optional multimedia coverage, but significant board-specific content and possible duplicate video-stack packages. |
-| [arch.bens.haus](https://ports.archlinux.page/aarch64/) | Broad alternative Arch port for ARMv8; likely substantial core/extra overlap, not a supplemental app repository by design. Compare DBs before adding. Distinct repository names would be needed to coexist with ALARM. |
-| [Martchus](https://github.com/Martchus/PKGBUILDs), [nikarh](https://github.com/nikarh/arch-repo) | Smaller personal package collections; compare their marginal coverage first. |
-| [Sl's repository](https://arch.slsrepo.com/) | Advertises SigLevel = Never; not enabled. Audit coverage only. |
-| [Arch Sink](https://github.com/archsink), [1usOS](https://github.com/1usOS/PKGBUILDs) | No verified reachable ARM64 DB endpoint in this review. Revisit only if a maintained native DB is found. |
-| Manjaro ARM | Separate distribution with different release cadence. Defer rather than mix another complete base system. |
+| Source | Total names | New vs existing | Decision |
+|---|---:|---:|---|
+| BlackArch | 4,731 | 4,671 | Enable; security software; do not install all tools |
+| Arch Linux CN | 3,182 | 3,054 | Enable; broad AUR-derived software |
+| Arch4edu | 1,037 | 1,027 | Enable; engineering/science/development |
+| arch.bens.haus | 13,804 | 666 | Defer; 95.2% duplication and alternative base |
+| 7Ji | 22 | 22 | Defer; small, specialized SBC/media collection |
+| Martchus | 26 | 21 | Defer; limited coverage |
+| nikarh | 3 | 3 | Defer; limited coverage |
 
-No exact overlap numbers are asserted until the coverage workflow completes.
+Sl's repository DB was unavailable; its published unsigned configuration is not enabled. Arch Sink and 1usOS lack a verified maintained ARM64 DB endpoint in this review; Manjaro ARM is a separate distribution. The [coverage workflow](../.github/workflows/repository-coverage.yml) can repeat the comparison, reporting unavailable databases separately rather than counting them as empty.
 
-## Native installation
+## Manual installation
 
-The core image overlay contains standard pacman configuration fragments in
-`/etc/pacman.d/uconsole-repos/`; the same fragments can be copied from
-`config/image/core/etc/pacman.d/uconsole-repos/` on a manual install.
-They are intentionally not included automatically until repository-level coverage
-and trust bootstrap have been checked. There is no special resolver, whitelist,
-or package selection layer for end-user installs.
+From this repository on an existing aarch64 Arch Linux ARM installation:
 
-Before adding a repository, initialize its signing keys using the upstream
-instructions linked above (BlackArch provides a verified bootstrap script;
-Arch Linux CN and arch4edu provide keyrings; 7Ji documents direct trust).
-Verify the signing-key fingerprint from upstream; do not use SigLevel = Never
-or TrustAll to work around missing keys. If upstream already added the same
-repository, do not add a duplicate section.
-
-Add an Include line for the selected fragment at the bottom of /etc/pacman.conf,
-for example:
-
-```ini
-Include = /etc/pacman.d/uconsole-repos/archlinuxcn.conf
+```bash
+sudo ./scripts/install-supplemental-repos.sh
+sudo pacman -Syu --needed archlinuxcn-keyring arch4edu-keyring blackarch-keyring
 ```
 
-Then refresh/upgrade normally with sudo pacman -Syu. Normal repository ordering
-applies. Inspect transactions that replace base libraries or CM4-specific
-kernel/firmware packages. Remove the Include line to disable a source; packages
-already installed from that source remain installed. This does not guarantee
-that every binary from an independently maintained repository works on CM4.
+The first command stages and verifies the upstream public keyrings using pinned commits and Git blob IDs, imports them with pacman-key, and appends three repository includes to /etc/pacman.conf. It does not install any software or silently perform a system upgrade. The second command installs native keyring packages so later updates manage their trust data. Existing configured repositories are not duplicated. Standard signed packages are required; no TrustAll or SigLevel = Never bypass.
 
-## Build integration
+Upstream keyring sources: [Arch Linux CN](https://github.com/archlinuxcn/archlinuxcn-keyring), [Arch4edu](https://github.com/arch4edu/keyring), [BlackArch](https://github.com/BlackArch/blackarch-keyring). Their source pins and blob IDs are in the installer. Update these deliberately if upstream changes its keyring or a signing key expires.
 
-Existing host prefetch uses the ALARM/uConsole DBs and currently stages SteamOS
-separately. PR #17 is validating the release pipeline. Keep the current image
-package selection unchanged until that build succeeds; extend its frozen DB
-and download paths once the chosen sources are known. Do not introduce a second
-package resolver or per-package manual approval process. The fragments above
-are staged but not enabled and are not a completed build-time integration.
+The fragments are in /etc/pacman.d/uconsole-repos/. Remove the corresponding Include line to disable a repository. Existing installed packages remain installed; review their update/replacement path. See [SteamOS](steamos-aarch64.md) for its existing pinned mirror and signing policy.
+
+## Image build integration
+
+The existing host prefetcher reads the same configuration fragments, includes all five supplemental DBs (two SteamOS, three new) in its frozen snapshot, and resolves missing packages using normal repository order. The base image retains its original repositories until the core stage has initialized the target keyrings. Core provisioning stages the verified keys and configuration before its pacman transactions, then installs the three upstream keyring packages. Both desktops inherit them. Native guest pacman remains the authoritative dependency/signature checker; the host prefetcher is only a cache/staging optimization. No change to the custom CM4 sysroot compiler package selection.
+
+Coverage is not ABI certification. Full image-build CI and physical CM4 testing are separate checks.

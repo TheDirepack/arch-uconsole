@@ -153,3 +153,6 @@ zip
 zoxide
 zram-generator
 zsh
+archlinuxcn-keyring
+arch4edu-keyring
+blackarch-keyring

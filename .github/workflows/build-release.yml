@@ -1,0 +1,255 @@
+name: Build and publish CM4 images
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'config/**'
+      - '.github/workflows/build-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release target
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF_TYPE" == tag ]]; then
+            [[ "$TAG" == v* ]]
+            git merge-base --is-ancestor HEAD origin/main
+          fi
+      - name: Check syntax and test release packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd e2fsprogs
+          sh -n scripts/images/guest-init
+          bash -n scripts/images/verify-guest-result
+          for script in scripts/build-desktop-images.sh scripts/images/host-build-packages scripts/images/host-prefetch-packages scripts/install-ci-dependencies.sh scripts/prepare-release-assets.sh scripts/test-release-assets.sh; do
+            bash -n "$script"
+          done
+          bash scripts/test-release-assets.sh
+      - name: Test durable guest completion verification
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir "$work/stage"
+          truncate -s 16M "$work/missing.img"
+          mkfs.ext4 -q -F "$work/missing.img"
+          if bash scripts/images/verify-guest-result "$work/missing.img" core; then exit 1; fi
+          printf 'UCONSOLE_IMAGE_BUILD_FAILED phase=unmount-root status=1\n' > "$work/stage/.uconsole-build-result"
+          truncate -s 16M "$work/failed.img"
+          mkfs.ext4 -q -F -d "$work/stage" "$work/failed.img"
+          if bash scripts/images/verify-guest-result "$work/failed.img" core; then exit 1; fi
+          printf 'UCONSOLE_IMAGE_BUILD_OK core\n' > "$work/stage/.uconsole-build-result"
+          truncate -s 16M "$work/ok.img"
+          mkfs.ext4 -q -F -d "$work/stage" "$work/ok.img"
+          bash scripts/images/verify-guest-result "$work/ok.img" core
+          if bash scripts/images/verify-guest-result "$work/ok.img" niri-dux; then exit 1; fi
+
+  packages:
+    needs: preflight
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native ARM64 build dependencies
+        run: |
+          test "$(uname -m)" = aarch64
+          bash scripts/install-ci-dependencies.sh packages
+      - name: Freeze repository databases and build packages and wheels
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/package-build"
+          mkdir -p "$work/bundle"
+          scripts/images/host-prefetch-packages "$GITHUB_WORKSPACE" "$work" sync-only "$work/sync-stage"
+          export UCONSOLE_FROZEN_SYNC=1
+          scripts/images/host-build-packages "$GITHUB_WORKSPACE" "$work" "$work/bundle/host-packages"
+          scripts/images/host-build-wheels "$GITHUB_WORKSPACE" "$work" "$work/bundle/wheel-stage"
+          # A tar archive preserves executable bits and symlinks across artifact storage.
+          tar -C "$work/bundle" -cf "$RUNNER_TEMP/package-bundle.tar" .
+          (cd "$RUNNER_TEMP" && sha256sum package-bundle.tar > package-bundle.tar.sha256)
+          mkdir "$RUNNER_TEMP/repo-snapshot"
+          cp "$work/downloads/pacman-sync/"*.db "$RUNNER_TEMP/repo-snapshot/"
+          (cd "$RUNNER_TEMP/repo-snapshot" && sha256sum ./*.db > SHA256SUMS)
+          rm -rf -- "$work"
+          df -h "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-bundle
+          path: |
+            ${{ runner.temp }}/package-bundle.tar
+            ${{ runner.temp }}/package-bundle.tar.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-snapshot
+          path: ${{ runner.temp }}/repo-snapshot/
+          if-no-files-found: error
+          retention-days: 3
+
+  core:
+    needs: packages
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 360
+    env:
+      UCONSOLE_DISPOSABLE_BUILD: '1'
+      UCONSOLE_FROZEN_SYNC: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set workspace paths
+        run: |
+          echo "UCONSOLE_BUILD_DIR=$RUNNER_TEMP/image-build" >> "$GITHUB_ENV"
+          echo "UCONSOLE_IMAGE_DIR=$RUNNER_TEMP/images" >> "$GITHUB_ENV"
+          echo "UCONSOLE_PREBUILT_DIR=$RUNNER_TEMP/prebuilt" >> "$GITHUB_ENV"
+      - run: bash scripts/install-ci-dependencies.sh image
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-bundle
+          path: ${{ runner.temp }}/bundle-download
+      - uses: actions/download-artifact@v4
+        with:
+          name: repo-snapshot
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/downloads/pacman-sync
+      - name: Verify and extract build inputs
+        run: |
+          set -euo pipefail
+          (cd "$UCONSOLE_BUILD_DIR/downloads/pacman-sync" && sha256sum -c SHA256SUMS)
+          mkdir -p "$UCONSOLE_PREBUILT_DIR"
+          cd "$RUNNER_TEMP/bundle-download"
+          sha256sum -c package-bundle.tar.sha256
+          tar -xf package-bundle.tar -C "$UCONSOLE_PREBUILT_DIR"
+          rm -f package-bundle.tar
+      - name: Build shared Core
+        run: bash scripts/build-desktop-images.sh --no-raw core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-core
+          path: ${{ env.UCONSOLE_IMAGE_DIR }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-core
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  desktops:
+    needs: core
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [plasma-bigscreen, niri-dux]
+    env:
+      UCONSOLE_DISPOSABLE_BUILD: '1'
+      UCONSOLE_FROZEN_SYNC: '1'
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set workspace paths
+        run: |
+          echo "UCONSOLE_BUILD_DIR=$RUNNER_TEMP/image-build" >> "$GITHUB_ENV"
+          echo "UCONSOLE_IMAGE_DIR=$RUNNER_TEMP/images" >> "$GITHUB_ENV"
+      - run: bash scripts/install-ci-dependencies.sh image
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-core
+          path: ${{ runner.temp }}/core-download
+      - uses: actions/download-artifact@v4
+        with:
+          name: repo-snapshot
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/downloads/pacman-sync
+      - name: Restore Core checkpoint
+        run: |
+          set -euo pipefail
+          (cd "$UCONSOLE_BUILD_DIR/downloads/pacman-sync" && sha256sum -c SHA256SUMS)
+          cd "$RUNNER_TEMP/core-download"
+          sha256sum -c uconsole-cm4-core.img.zst.sha256
+          zstd -d --sparse uconsole-cm4-core.img.zst -o "$UCONSOLE_BUILD_DIR/cm4-core.img"
+          rm -f uconsole-cm4-core.img.zst
+          df -h "$UCONSOLE_BUILD_DIR"
+      - name: Build desktop profile
+        run: bash scripts/build-desktop-images.sh --reuse-core --no-raw "$PROFILE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.profile }}
+          path: ${{ env.UCONSOLE_IMAGE_DIR }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.profile }}
+          path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [core, desktops]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install verification tools
+        run: sudo apt-get update && sudo apt-get install -y zstd gh
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists; inspect it before retrying."
+            exit 1
+          fi
+          git fetch --no-tags origin "refs/tags/$TAG"
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$(git rev-parse HEAD)" ]]
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$TAG" --generate-notes --notes "Flashable CM4 disk images. For split downloads, concatenate numbered parts in order and verify the original checksum before flashing. See docs/desktop-images.md."
+          # Download, verify and upload one profile at a time.
+          for profile in core plasma-bigscreen niri-dux; do
+            work=$(mktemp -d "$RUNNER_TEMP/release-$profile.XXXXXX")
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-$profile" --dir "$work/images"
+            bash scripts/prepare-release-assets.sh "$work/images" "$work/assets" "$profile"
+            gh release upload "$TAG" "$work/assets/"* --repo "$GITHUB_REPOSITORY"
+            rm -rf -- "$work"
+          done
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

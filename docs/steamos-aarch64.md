@@ -44,6 +44,8 @@ sudo pacman -S gamescope
 sudo pacman -S steam-extra/gamescope
 ```
 
+The image builder also includes both SteamOS databases in its frozen repository
+snapshot, so prefetch and target pacman can resolve packages from them.
 Valve's builds may target library versions different from Arch Linux ARM, so
 review the proposed transaction before confirming.
 
