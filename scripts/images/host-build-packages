@@ -14,17 +14,24 @@ out=$(realpath "$3")
 host_arch=$(uname -m)
 case $host_arch in
     x86_64)
+        cc=aarch64-linux-gnu-gcc
+        cxx=aarch64-linux-gnu-g++
+        ar=aarch64-linux-gnu-ar
+        ranlib=aarch64-linux-gnu-ranlib
         target_exec=(qemu-aarch64)
         zig_sha=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
         ;;
     aarch64)
+        cc=gcc
+        cxx=g++
+        ar=ar
+        ranlib=ranlib
         target_exec=()
         zig_sha=f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
         ;;
     *) printf 'Unsupported build host: %s\n' "$host_arch" >&2; exit 1 ;;
 esac
-# Ubuntu provides the target-prefixed GCC/binutils on both architectures.
-for cmd in aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-ar aarch64-linux-gnu-ranlib \
+for cmd in "$cc" "$cxx" "$ar" "$ranlib" \
            cmake make curl bsdtar fakeroot python3 pkg-config file "${target_exec[@]}"; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         printf 'Missing host cross-build prerequisite: %s\n' "$cmd" >&2
@@ -134,7 +141,7 @@ sysroot_spec='{
   ]
 }'
 
-host_cxx_ver=$(aarch64-linux-gnu-g++ -dumpversion)
+host_cxx_ver=$("$cxx" -dumpversion)
 sysroot_manifest="$sysroot/.manifest.tsv"
 sysroot_key_file="$sysroot/.manifest.key"
 
@@ -540,12 +547,12 @@ export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfi
 export PKG_CONFIG_PATH=""
 
 cmake_extra_args=()
-gpredict_cc="aarch64-linux-gnu-gcc"
+gpredict_cc="$cc"
 if command -v ccache >/dev/null 2>&1; then
     export CCACHE_DIR="$build/ccache"
     mkdir -p "$CCACHE_DIR"
     cmake_extra_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
-    gpredict_cc="ccache aarch64-linux-gnu-gcc"
+    gpredict_cc="ccache $cc"
 fi
 if command -v ninja >/dev/null 2>&1; then
     cmake_extra_args+=(-G Ninja)
@@ -653,7 +660,7 @@ build_libglycin_warmup() {
     read -ra gtk_libs <<< "$(pkg-config --libs gtk+-3.0)"
     local part="$glycin_so.part.$$.${BASHPID:-$$}"
     # shellcheck disable=SC2086
-    if ! aarch64-linux-gnu-gcc $common_c_flags $common_ld_flags -shared -fPIC \
+    if ! "$cc" $common_c_flags $common_ld_flags -shared -fPIC \
         -o "$part" "$repo/scripts/sdr/glycin-warmup.c" \
         "${gtk_cflags[@]}" "${gtk_libs[@]}" -ldl; then
         rm -f -- "$part"
@@ -899,10 +906,10 @@ set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(CMAKE_SYSROOT "$sysroot")
 set(CMAKE_FIND_ROOT_PATH "$sysroot")
-set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
-set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
-set(CMAKE_AR aarch64-linux-gnu-ar)
-set(CMAKE_RANLIB aarch64-linux-gnu-ranlib)
+set(CMAKE_C_COMPILER "$cc")
+set(CMAKE_CXX_COMPILER "$cxx")
+set(CMAKE_AR "$ar")
+set(CMAKE_RANLIB "$ranlib")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
@@ -1054,8 +1061,12 @@ for bin in \
     fi
 done
 
-"${target_exec[@]}" "$sysroot/usr/lib/ld-linux-aarch64.so.1" \
-    --library-path "$verify_lib_path" "$mepo_root/usr/local/bin/mepo" -docmd >/dev/null
+if [[ $host_arch == x86_64 ]]; then
+    qemu-aarch64 -L "$sysroot" "$mepo_root/usr/local/bin/mepo" -docmd >/dev/null
+else
+    "$sysroot/usr/lib/ld-linux-aarch64.so.1" --library-path "$verify_lib_path" \
+        "$mepo_root/usr/local/bin/mepo" -docmd >/dev/null
+fi
 
 verify_tmp="$verify_stamp.part.$$.${BASHPID:-$$}"
 printf '%s\n' "$verify_digest" > "$verify_tmp"
