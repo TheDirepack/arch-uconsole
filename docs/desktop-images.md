@@ -59,7 +59,7 @@ installed package manifest in `/etc/uconsole-image-packages.txt`.
   Okular, Ark, Spectacle, etc.), Haruna, `breeze-plymouth`, `plymouth-kcm`,
   `fwupd`, `cups` + `cups-browsed`, `kwayland-integration`, `phonon-qt6-vlc`,
   `tesseract-data-eng`, and `xsettingsd`.
-- Configures `plasmalogin` with `alarm` and `plasma-bigscreen-wayland.desktop`
+- Configures `plasmalogin` with `plasma-bigscreen-wayland.desktop`
   preselected, plus `/etc/xdg/autostart/uconsole-rotate-panel.desktop` to rotate
   `DSI-1` right via `kscreen-doctor`.
 
@@ -76,7 +76,7 @@ installed package manifest in `/etc/uconsole-image-packages.txt`.
   `cups-browsed`, and `ddcutil` for external monitors.
 - Installs checksum-pinned ARM64 releases for Dux companions (`dsearch`,
   `dcal`, `dfiles`, `dgop`). `dsearch` starts with the graphical session to
-  index `/home/alarm`; calendar sync requires configuring an account in Dux
+  index the new user's home; calendar sync requires configuring an account in Dux
   Calendar.
 - Configures `greetd` + `dms-greeter` with `DSI-1` rotated `270` degrees.
 
@@ -116,19 +116,19 @@ speaker amplifier `gpio=11=op,dh`). The root filesystem fills the 28 GiB image.
    [expand the root partition and filesystem](manual-install.md#step-4-expand-the-filesystem)
    after first boot.
 
-3. **Set a new password on first boot:**
-   - The `root` account is locked (`passwd -l root`), and the initial password
-     for `alarm` (`alarm`) is expired so you are prompted to change it on first
-     login. `alarm` is in `wheel` with `sudo` enabled.
-   - On **Plasma Bigscreen** and **Niri + Dux**, press `Ctrl+Right Alt+F2` at
-     the graphical login to switch to VT2, sign in as `alarm` with password
-     `alarm`, complete the password change, and run `sudo chvt 1` to return to
-     the graphical login.
-   - On **Core**, sign in directly on the console.
+3. **Complete first-boot setup:** All three images show the native systemd
+   language/region, timezone and hostname prompts, then ask for your chosen
+   username, password and optional Wi-Fi connection. No keyboard-layout
+   selection, default username or password. The new account inherits the
+   original shell, groups, sudo/hardware permissions and desktop defaults.
+   See [first-boot setup](first-boot-setup.md).
 
 4. **Network, SSH, and time:**
-   - Connect to Wi-Fi from the desktop or with `nmcli device wifi connect "SSID" --ask`.
-   - SSH is disabled by default; enable it after changing your password if
+   - If you skipped Wi-Fi setup, connect from the desktop or with
+     `nmcli device wifi connect "SSID" --ask`.
+   - The first connection automatically refreshes repository databases and
+     keyrings. Use `sudo pacman -Syu` before installing additional packages.
+   - SSH is disabled by default; enable it after account setup if
      needed with `sudo systemctl enable --now sshd`.
    - `chronyd` syncs time automatically over NTP when online and falls back to
      `gpsd` shared memory (`SHM 0`) when offline.

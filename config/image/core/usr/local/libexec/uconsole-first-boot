@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Complete the native systemd-firstboot regional setup with account and Wi-Fi.
+set -euo pipefail
+umask 077
+state=${STATE_DIRECTORY:-/var/lib/uconsole}
+defaults=${UCONSOLE_ACCOUNT_DEFAULTS:-/usr/share/uconsole/user-defaults}
+account="$state/first-boot-setup.account"
+done_file="$state/first-boot-setup.done"
+mkdir -p "$state"
+[[ ! -e "$done_file" ]] || exit 0
+
+echo '=== uConsole: account and network ==='
+if [[ -s "$account" ]]; then
+    read -r username < "$account"
+else
+    read -r shell < "$defaults/shell"
+    groups=$(paste -sd, "$defaults/groups")
+    while true; do
+        read -rp 'Choose a username: ' username
+        if [[ ! $username =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; then
+            echo 'Use lowercase letters, digits, underscores or hyphens.'
+        elif getent passwd "$username" >/dev/null ||
+             getent group "$username" >/dev/null ||
+             [[ -e /home/$username || -L /home/$username ]]; then
+            echo 'Username already in use.'
+        elif useradd -m -U -s "$shell" -G "$groups" "$username"; then
+            printf '%s\n' "$username" > "$account"
+            break
+        fi
+    done
+fi
+
+# Let passwd handle password input and policy. Resume a password that was
+# interrupted before it could be set; do not reset an already usable password.
+while [[ $(LC_ALL=C passwd -S "$username" | awk '{print $2}') != P ]]; do
+    echo "Set a password for $username."
+    if ! passwd "$username"; then
+        echo 'Password not set; try again.'
+    fi
+done
+
+if ! nm-online -q -t 3; then
+    read -rp 'Connect to Wi-Fi now? [Y/n] ' answer || answer=n
+    if [[ $answer != [nN] && $answer != [nN][oO] ]]; then
+        nmtui connect || echo 'Wi-Fi can be configured after login.'
+    fi
+fi
+
+# The NetworkManager dispatcher independently triggers the one-time
+# repository DB and keyring refresh. No package installation in this wizard.
+touch "$done_file"
+echo "Setup complete. Log in as $username."
