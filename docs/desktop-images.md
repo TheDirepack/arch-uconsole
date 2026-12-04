@@ -194,14 +194,13 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
 
 ### Automated releases
 
-The [release workflow](../.github/workflows/build-release.yml) defaults to
-`ubuntu-26.04-arm` on version tag pushes. Manual dispatch can select
-`arm64` (native GCC/binutils) or `x86_64` (ARM64 cross-GCC/binutils).
-Both produce ARM64 images using the Arch Linux ARM sysroot, not Ubuntu
-target libraries. The optional Actions variables `IMAGE_BUILD_ARM_RUNNER`
-and `IMAGE_BUILD_X86_RUNNER` override runner labels if more storage or
-compute is needed. Manual dispatch on a branch builds artifacts without
-publishing a release; publication requires a `v*` tag reachable from main.
+The [release workflow](../.github/workflows/build-release.yml) runs on
+`ubuntu-26.04-arm` exclusively. Local Linux hosts retain support for both
+ARM64 (native GCC/binutils) and x86_64 (ARM64 cross-GCC/binutils).
+Both use the Arch Linux ARM sysroot, not Ubuntu target libraries.
+Pull requests changing build inputs run the image pipeline without publishing.
+Manual dispatch on a branch also builds artifacts without publishing;
+publication requires a `v*` tag reachable from main.
 
 Jobs and their artifact dependencies:
 
@@ -222,8 +221,7 @@ The CI jobs use disposable build directories: base, common and Core raw
 checkpoints are consumed instead of copied, downloaded package archives
 are pruned after staging, and raw images are removed after compression.
 The existing local checkpoint/reuse behavior is unchanged by default.
-Actual standard-runner disk usage still needs to be measured; a larger
-runner is optional if a particular phase exhausts available disk. Native
+Actual standard-runner disk usage still needs to be measured; the affected phase must be optimized further if it exhausts available disk. Native
 ARM64 builds use the existing isolated QEMU provisioning path, choosing
 KVM when accessible and otherwise TCG. No nested virtualization is assumed.
 
