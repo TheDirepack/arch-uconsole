@@ -680,7 +680,7 @@ run_guest() (
     printf '%s\n' "$profile" > "$run_dir/payload/profile"
 
     local -a qemu_drives=(
-        -drive "file=$stage_img,if=none,id=stage,format=raw,readonly=on"
+        -drive "file=$stage_img,if=none,id=stage,format=raw"
         -device virtio-blk-device,drive=stage
     )
     if [[ -n ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
@@ -739,7 +739,9 @@ run_guest() (
         "${qemu_cmd[@]}" < /dev/null 2>&1 | tee "$build/$profile.log"
     fi
     log_phase "vm:$profile" "$vm_start"
-    tr -d "\r" < "$build/$profile.log" | grep -x "UCONSOLE_IMAGE_BUILD_OK"
+    # A serial marker can be lost during guest shutdown. Require a durable
+    # success record and a clean staging filesystem instead.
+    bash "$repo/scripts/images/verify-guest-result" "$stage_img" "$profile"
 )
 
 # The upstream FAT32 partition starts at 1 MiB and spans 512 MiB.

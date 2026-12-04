@@ -225,6 +225,9 @@ The existing local checkpoint/reuse behavior is unchanged by default.
 Actual standard-runner disk usage still needs to be measured; the affected phase must be optimized further if it exhausts available disk. Native
 ARM64 builds use the existing isolated QEMU provisioning path, choosing
 KVM when accessible and otherwise TCG. No nested virtualization is assumed.
+Guest success is recorded on the temporary staging filesystem after the target
+root and boot filesystems are unmounted; the host checks the record and staging
+filesystem rather than trusting a serial-console line alone.
 
 GitHub limits individual release assets to less than 2 GiB. Larger compressed
 images are split into numbered parts (at most 1,900 MiB each), with per-part
