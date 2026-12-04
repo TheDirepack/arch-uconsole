@@ -44,6 +44,8 @@ sudo pacman -S gamescope
 sudo pacman -S steam-extra/gamescope
 ```
 
+The image builder also includes both SteamOS databases in its frozen repository
+snapshot, so prefetch and target pacman can resolve packages from them.
 Valve's builds may target library versions different from Arch Linux ARM, so
 review the proposed transaction before confirming.
 
@@ -62,3 +64,5 @@ sudo pacman -Syu
 Valve's preview includes unsigned packages (`SigLevel = Optional TrustedOnly`),
 and pacman verifies package hashes against the databases fetched over HTTPS. The
 Steam client and Steam Frame interface are distributed separately.
+
+For additional native sources, see [Supplemental pacman repositories](supplemental-repositories.md).

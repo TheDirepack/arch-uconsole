@@ -159,6 +159,25 @@ elif [[ $profile == core ]]; then
     resize2fs /dev/vda2
     # Leave more space for package updates on the 28 GiB images.
     tune2fs -m 1 /dev/vda2
+    step_log "core: configure native package repositories"
+    if [[ -d "$payload/stage/repository-rootfs" ]]; then
+        cp -a --no-preserve=ownership "$payload/stage/repository-rootfs/." /
+    fi
+    if [[ -s /var/lib/pacman/sync/steam-core.db && -s /var/lib/pacman/sync/steam-extra.db && -s /etc/pacman.d/steamos-aarch64.conf ]]; then
+        steamos_include='Include = /etc/pacman.d/steamos-aarch64.conf'
+        if ! grep -Fxq "$steamos_include" /etc/pacman.conf; then
+            printf '\n%s\n' "$steamos_include" >> /etc/pacman.conf
+        fi
+        if [[ ! ( -L /etc/systemd/system/timers.target.wants/steamos-repos.timer \
+               && -e /etc/systemd/system/timers.target.wants/steamos-repos.timer ) ]]; then
+            systemctl --root=/ enable steamos-repos.timer
+        fi
+    else
+        "$payload/steamos/scripts/install-steamos-repos.sh"
+        printf '[options]\nArchitecture = aarch64\nDisableSandbox\nInclude = /etc/pacman.d/steamos-aarch64.conf\n' > "$payload/steam-sync.conf"
+        pacman --config "$payload/steam-sync.conf" -Sy --noprogressbar
+    fi
+    /usr/local/libexec/install-supplemental-repos --enable-staged
     step_log "core: install-apps"
     "$payload/install-apps" "$profile"
     step_log "core: install-sdr"
@@ -172,7 +191,10 @@ elif [[ $profile == core ]]; then
     if [[ ! -s /etc/chrony.conf ]]; then
         install -Dm644 "$payload/aio-v2/chrony.conf" /etc/chrony.conf
     fi
-    step_log "core: systemd & steamos repos"
+    step_log "core: systemd services"
+    # Only enable the timer in the offline image; actual refresh begins on
+    # the device after a NetworkManager connection, never during provisioning.
+    systemctl --root=/ enable uconsole-first-online-repos.timer
     # NetworkManager handles Wi-Fi; chrony handles both online NTP and offline GPSD time sync.
     systemctl --root=/ disable systemd-networkd.service systemd-networkd.socket \
         systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket \
@@ -190,31 +212,16 @@ elif [[ $profile == core ]]; then
     # UTF-8 locales in the image so first-run selection works offline.
     sed -i -E 's/^#([[:alnum:]_.@-]+[[:space:]]+UTF-8)$/\1/' /etc/locale.gen
     locale-gen
-    # Native systemd-firstboot skips settings that already exist. Clear
-    # image-specific regional settings, not the root account or keyboard.
-    rm -f /etc/locale.conf /etc/localtime /etc/hostname
     test -s /usr/share/uconsole/user-defaults/groups
     test -s /usr/share/uconsole/user-defaults/shell
     systemctl --root=/ enable uconsole-first-boot.service
-    systemd-analyze --root=/ verify systemd-firstboot.service uconsole-first-boot.service
+    systemd-analyze --root=/ --man=no verify systemd-firstboot.service uconsole-first-boot.service \
+        uconsole-first-online-repos.service uconsole-first-online-repos.timer
     default_target=$(readlink /etc/systemd/system/default.target 2>/dev/null || true)
     if [[ $default_target != */multi-user.target || ! -e /etc/systemd/system/default.target ]]; then
         systemctl --root=/ set-default multi-user.target
     fi
-    if [[ -s /var/lib/pacman/sync/steam-core.db && -s /var/lib/pacman/sync/steam-extra.db && -s /etc/pacman.d/steamos-aarch64.conf ]]; then
-        steamos_include='Include = /etc/pacman.d/steamos-aarch64.conf'
-        if ! grep -Fxq "$steamos_include" /etc/pacman.conf; then
-            printf '\n%s\n' "$steamos_include" >> /etc/pacman.conf
-        fi
-        if [[ ! ( -L /etc/systemd/system/timers.target.wants/steamos-repos.timer \
-               && -e /etc/systemd/system/timers.target.wants/steamos-repos.timer ) ]]; then
-            systemctl --root=/ enable steamos-repos.timer
-        fi
-    else
-        "$payload/steamos/scripts/install-steamos-repos.sh"
-        printf '[options]\nArchitecture = aarch64\nDisableSandbox\nInclude = /etc/pacman.d/steamos-aarch64.conf\n' > "$payload/steam-sync.conf"
-        pacman --config "$payload/steam-sync.conf" -Sy --noprogressbar
-    fi
+
 else
     step_log "$profile: install-apps"
     "$payload/install-apps" "$profile"
@@ -245,6 +252,9 @@ if [[ $profile != base ]]; then
     fi
     test -L /etc/systemd/system/multi-user.target.wants/uconsole-first-boot.service
     test -s /etc/systemd/system/systemd-firstboot.service.d/10-uconsole.conf
+    # All profiles are fresh images. Desktop package hooks must not
+    # silently prefill the native first-boot regional prompts.
+    rm -f /etc/locale.conf /etc/localtime /etc/hostname
     pacman -Q > /etc/uconsole-image-packages.txt
     if [[ ! -s /etc/uconsole-image-profile ]] || [[ $(< /etc/uconsole-image-profile) != "$profile" ]]; then
         printf '%s\n' "$profile" > /etc/uconsole-image-profile

@@ -1,0 +1,8 @@
+#!/bin/sh
+# NetworkManager dispatcher: do not wait for downloads or package transactions.
+[ ! -e /var/lib/uconsole/first-online-repos.done ] || exit 0
+case "$2" in
+    up|connectivity-change|vpn-up)
+        systemctl --no-block start uconsole-first-online-repos.service
+        ;;
+esac

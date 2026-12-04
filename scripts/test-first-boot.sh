@@ -74,3 +74,23 @@ touch "$TEST_PASSWORD"
 TEST_ONLINE=1 bash "$work/wizard" </dev/null
 [[ -e "$marker" && ! -s "$TEST_LOG" ]]
 echo 'First-boot account and network tests passed.'
+
+# Exercise the real native utility in a disposable root. Only the desired
+# settings may change; the root password and fixed keyboard stay untouched.
+native="$work/native-root"
+mkdir -p "$native/etc" "$native/usr/share/zoneinfo"
+cp -L /usr/share/zoneinfo/UTC "$native/usr/share/zoneinfo/UTC"
+printf 'root:x:0:0:root:/root:/bin/bash\n' > "$native/etc/passwd"
+printf 'root:!:20000:0:99999:7:::\n' > "$native/etc/shadow"
+printf 'KEYMAP=us\n' > "$native/etc/vconsole.conf"
+sha256sum "$native/etc/"{passwd,shadow,vconsole.conf} > "$work/native-before"
+systemd-firstboot --root="$native" --locale=C.UTF-8 --timezone=UTC --hostname=uconsole-test --welcome=no
+grep -Fxq 'LANG=C.UTF-8' "$native/etc/locale.conf"
+grep -Fxq 'uconsole-test' "$native/etc/hostname"
+cmp "$native/etc/localtime" "$native/usr/share/zoneinfo/UTC"
+sha256sum -c "$work/native-before"
+# Existing selections are not overwritten on a subsequent invocation.
+systemd-firstboot --root="$native" --locale=C --timezone=UTC --hostname=other --welcome=no
+grep -Fxq 'LANG=C.UTF-8' "$native/etc/locale.conf"
+grep -Fxq 'uconsole-test' "$native/etc/hostname"
+echo 'Native systemd-firstboot configuration test passed.'

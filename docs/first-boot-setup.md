@@ -23,8 +23,9 @@ resume; the chosen account name is saved after creation so password setup
 can be resumed without replacing an existing password. Wi-Fi is optional
 and can be configured later.
 
-The separate first-online service in PR #23 refreshes repository databases
-and keyrings automatically when NetworkManager connects. The wizard does
+The separate first-online service refreshes repository databases
+and keyrings automatically when NetworkManager connects. This PR is based
+on the extended repositories PR #23, so both features are tested together. The wizard does
 not install packages, change repositories, or upgrade the system.
 
 ## Reuse decision
@@ -49,6 +50,7 @@ not install packages, change repositories, or upgrade the system.
 
 ## Validation
 
-The shell regression test mocks account and network commands. The ARM64
-image build checks service wiring and generates selectable locales. Actual
+The regression test mocks account and network commands and exercises the
+real systemd-firstboot binary in a disposable root. The ARM64 image build
+checks service wiring and generates selectable locales. Actual
 on-device boot, console display, Wi-Fi and login handoff require hardware tests.

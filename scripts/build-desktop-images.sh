@@ -493,7 +493,10 @@ stage_steamos_host() {
     for repo_name in core extra; do
         for suffix in db files; do
             archive="$cache_dir/$repo_name/steam-$repo_name.$suffix"
-            if [[ ! -s $archive ]]; then
+            # Use exactly the prefetcher's frozen DB when available.
+            if [[ $suffix == db && -z ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
+                install -m644 "$dl/pacman-sync/steam-$repo_name.db" "$archive"
+            elif [[ ! -s $archive ]]; then
                 curl --fail --silent --show-error --location --retry 2 --max-time 120 \
                     "$upstream/$repo_name/os/aarch64/$repo_name.$suffix" --output "$archive.part.$$"
                 tar -tf "$archive.part.$$" >/dev/null
@@ -590,7 +593,13 @@ prepare_host_stage() (
             install -Dm755 "$dl/aiov2_ctl" "$rootfs/usr/local/bin/aiov2_ctl"
 
             stage_satdump_host "$rootfs"
-            stage_steamos_host "$rootfs"
+            # Repositories and their keyrings must exist before core pacman
+            # transactions, not only after the normal application overlay.
+            local repo_rootfs="$stage_dir/repository-rootfs"
+            stage_steamos_host "$repo_rootfs"
+            "$repo/scripts/install-supplemental-repos.sh" --stage "$repo_rootfs"
+            install -Dm755 "$repo/scripts/install-supplemental-repos.sh" \
+                "$repo_rootfs/usr/local/libexec/install-supplemental-repos"
 
             cp -a "$repo/config/image/core/." "$rootfs/"
             install -Dm644 "$repo/config/aio-v2/chrony.conf" "$rootfs/etc/chrony.conf"
