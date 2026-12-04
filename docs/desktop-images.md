@@ -59,7 +59,7 @@ installed package manifest in `/etc/uconsole-image-packages.txt`.
   Okular, Ark, Spectacle, etc.), Haruna, `breeze-plymouth`, `plymouth-kcm`,
   `fwupd`, `cups` + `cups-browsed`, `kwayland-integration`, `phonon-qt6-vlc`,
   `tesseract-data-eng`, and `xsettingsd`.
-- Configures `plasmalogin` with `alarm` and `plasma-bigscreen-wayland.desktop`
+- Configures `plasmalogin` with `plasma-bigscreen-wayland.desktop`
   preselected, plus `/etc/xdg/autostart/uconsole-rotate-panel.desktop` to rotate
   `DSI-1` right via `kscreen-doctor`.
 
@@ -76,7 +76,7 @@ installed package manifest in `/etc/uconsole-image-packages.txt`.
   `cups-browsed`, and `ddcutil` for external monitors.
 - Installs checksum-pinned ARM64 releases for Dux companions (`dsearch`,
   `dcal`, `dfiles`, `dgop`). `dsearch` starts with the graphical session to
-  index `/home/alarm`; calendar sync requires configuring an account in Dux
+  index the new user's home; calendar sync requires configuring an account in Dux
   Calendar.
 - Configures `greetd` + `dms-greeter` with `DSI-1` rotated `270` degrees.
 
@@ -116,19 +116,19 @@ speaker amplifier `gpio=11=op,dh`). The root filesystem fills the 28 GiB image.
    [expand the root partition and filesystem](manual-install.md#step-4-expand-the-filesystem)
    after first boot.
 
-3. **Set a new password on first boot:**
-   - The `root` account is locked (`passwd -l root`), and the initial password
-     for `alarm` (`alarm`) is expired so you are prompted to change it on first
-     login. `alarm` is in `wheel` with `sudo` enabled.
-   - On **Plasma Bigscreen** and **Niri + Dux**, press `Ctrl+Right Alt+F2` at
-     the graphical login to switch to VT2, sign in as `alarm` with password
-     `alarm`, complete the password change, and run `sudo chvt 1` to return to
-     the graphical login.
-   - On **Core**, sign in directly on the console.
+3. **Complete first-boot setup:** All three images show the native systemd
+   language/region, timezone and hostname prompts, then ask for your chosen
+   username, password and optional Wi-Fi connection. No keyboard-layout
+   selection, default username or password. The new account inherits the
+   original shell, groups, sudo/hardware permissions and desktop defaults.
+   See [first-boot setup](first-boot-setup.md).
 
 4. **Network, SSH, and time:**
-   - Connect to Wi-Fi from the desktop or with `nmcli device wifi connect "SSID" --ask`.
-   - SSH is disabled by default; enable it after changing your password if
+   - If you skipped Wi-Fi setup, connect from the desktop or with
+     `nmcli device wifi connect "SSID" --ask`.
+   - The first connection automatically refreshes repository databases and
+     keyrings. Use `sudo pacman -Syu` before installing additional packages.
+   - SSH is disabled by default; enable it after account setup if
      needed with `sudo systemctl enable --now sshd`.
    - `chronyd` syncs time automatically over NTP when online and falls back to
      `gpsd` shared memory (`SHM 0`) when offline.
@@ -184,14 +184,66 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
   `e2fsprogs`, `mtools`, `zstd`, `util-linux`, `libarchive` (`bsdtar`),
   `python3` (with `pip` for the host wheelhouse), and `systemctl` (for
   host-staged enablement symlinks).
-- **Optional native ARM64 cross-compilation (auto-detected via
-  `aarch64-linux-gnu-g++`):** when `aarch64-linux-gnu-gcc`,
-  `aarch64-linux-gnu-g++`, `aarch64-linux-gnu-ar`, `aarch64-linux-gnu-ranlib`,
-  `cmake`, `make`, `pkg-config`, `fakeroot`, `python3`, and `qemu-aarch64` are
-  on `PATH` (unless `UCONSOLE_SKIP_HOST_CROSS` is set), `host-build-packages`
+- **Optional host ARM64 compilation:** native GCC/binutils on ARM64 or
+  target-prefixed cross-GCC/binutils (`aarch64-linux-gnu-gcc`,
+  `aarch64-linux-gnu-g++`, `aarch64-linux-gnu-ar`, `aarch64-linux-gnu-ranlib`)
+  and `qemu-aarch64` on x86_64. Both hosts require `cmake`, `make`,
+  `pkg-config`, `fakeroot`, `python3`, GNU gettext and Perl XML::Parser
+  (e.g. Ubuntu packages `gettext` and `libxml-parser-perl`). With these on `PATH` (unless `UCONSOLE_SKIP_HOST_CROSS` is set), `host-build-packages`
   cross-compiles or repackages `yaml-cpp08-compat`, `meshtasticd-bin`,
   `libglycin-warmup.so`, `direwolf`, `gpredict`, `sdrpp-git`, and `mepo`
   natively on the host instead of inside QEMU.
+
+### Automated releases
+
+The [release workflow](../.github/workflows/build-release.yml) runs on
+`ubuntu-26.04-arm` exclusively. Local Linux hosts retain support for both
+ARM64 (native GCC/binutils) and x86_64 (ARM64 cross-GCC/binutils).
+Both use the Arch Linux ARM sysroot, not Ubuntu target libraries.
+Pull requests changing build inputs run the image pipeline without publishing.
+Manual dispatch on a branch also builds artifacts without publishing;
+publication requires a `v*` tag reachable from main.
+
+Jobs and their artifact dependencies:
+
+1. **Packages:** snapshot pacman databases, build the custom ARM64 packages,
+   Mepo, the glycin helper and Python wheels; archive and checksum the bundle.
+2. **Core:** verify the bundle and database snapshot, assemble one Core
+   image and upload the compressed image/checksum.
+3. **Desktops (parallel matrix):** verify and sparsely decompress the same
+   Core artifact; independently install the Plasma or Niri profile using
+   the same database snapshot. Ordinary repository packages are downloaded
+   on demand for the relevant stage; missing snapshot packages fail rather
+   than silently switching to a newer ABI.
+4. **Release:** download each verified profile in turn, create a draft
+   release, upload all assets, then publish. Existing releases are never
+   overwritten. Failed uploads leave a draft for inspection.
+
+The CI jobs use disposable build directories: base, common and Core raw
+checkpoints are consumed instead of copied, downloaded package archives
+are pruned after staging, and raw images are removed after compression.
+The existing local checkpoint/reuse behavior is unchanged by default.
+Actual standard-runner disk usage still needs to be measured; the affected phase must be optimized further if it exhausts available disk. Native
+ARM64 builds use the existing isolated QEMU provisioning path, choosing
+KVM when accessible and otherwise TCG. No nested virtualization is assumed.
+Guest success is recorded on the temporary staging filesystem after the target
+root and boot filesystems are unmounted; the host checks the record and staging
+filesystem rather than trusting a serial-console line alone.
+
+GitHub limits individual release assets to less than 2 GiB. Larger compressed
+images are split into numbered parts (at most 1,900 MiB each), with per-part
+and original-image checksums. Download all assets for your chosen profile.
+For example, to reconstruct a split Niri image:
+
+```sh
+sha256sum -c uconsole-cm4-niri-dux.img.zst.parts.sha256
+cat uconsole-cm4-niri-dux.img.zst.part-* > uconsole-cm4-niri-dux.img.zst
+sha256sum -c uconsole-cm4-niri-dux.img.zst.sha256
+zstd -t uconsole-cm4-niri-dux.img.zst
+```
+
+For an unsplit image, skip the first two commands. Follow the usual flashing
+instructions after validation. These are flashable ARM disk images, not ISOs.
 
 ### How the host-first pipeline works
 
@@ -242,7 +294,11 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
 | `UCONSOLE_ZSTD_THREADS` | `zstd` compression threads (default: `4`) |
 | `UCONSOLE_SKIP_HOST_PREFETCH` | Non-empty skips host pacman prefetch and falls back to VM downloads with `cache.img` |
 | `UCONSOLE_SKIP_HOST_WHEELS` | Non-empty skips host wheelhouse and stages raw `chirp-src` for VM `pip` |
-| `UCONSOLE_SKIP_HOST_CROSS` | Non-empty skips native host ARM64 cross-compilation |
+| `UCONSOLE_SKIP_HOST_CROSS` | Non-empty skips host ARM64 compilation |
+| `UCONSOLE_PREBUILT_DIR` | Prebuilt custom packages and wheel-stage bundle used instead of building them for Core |
+| `UCONSOLE_FROZEN_SYNC` | Require existing repository databases; never refresh them during a build |
+| `UCONSOLE_DISPOSABLE_BUILD` | Consume checkpoints and prune package caches (one profile, disposable workspace only) |
+| `UCONSOLE_VM_ACCEL` | auto, tcg or kvm; auto selects accessible KVM on ARM64, otherwise TCG |
 
 ## Shared desktop application shortcuts
 
@@ -258,4 +314,4 @@ Left Alt is mapped to Super/Meta by keyd; Right Alt remains available. Both desk
 | Super+Shift+M | Mepo (AIO V2 GPS) | Mepo (AIO V2 GPS) |
 | Super+Shift+P | PyGPSClient | PyGPSClient |
 
-Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and seeds only missing terminal/browser/file-manager shortcuts. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for shared rail ownership and cleanup improvements. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.
+Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and seeds only missing terminal/browser/file-manager shortcuts in `/etc/skel` for newly created accounts. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for shared rail ownership and cleanup improvements. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.

@@ -1,0 +1,22 @@
+name: Static validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Validate shell scripts and PKGBUILD syntax
+        run: bash scripts/validate-shell.sh
+      - name: Test first-boot setup flow
+        run: sudo bash scripts/test-first-boot.sh

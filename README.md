@@ -7,7 +7,7 @@ alongside HackerGadgets AIO V2 hardware integration, a CM4-tuned SDR toolkit,
 Valve's optional SteamOS aarch64 preview repositories, and a lean optional
 security toolkit.
 
-- **Fork:** [`TheDirepack/omarchy-uconsole`](https://github.com/TheDirepack/omarchy-uconsole)
+- **Fork:** [`TheDirepack/arch-uconsole`](https://github.com/TheDirepack/arch-uconsole)
 - **Upstream origin:** [`laird/omarchy-uconsole`](https://github.com/laird/omarchy-uconsole), building on the original guide by [`DreadpiratePickles/omarchy-uconsole`](https://github.com/DreadpiratePickles/omarchy-uconsole)
 
 Tested on a ClockworkPi uConsole with a CM4 Rev 1.1 (4 GB), an AIO V2
@@ -61,11 +61,12 @@ service, keybinding, and host-builder details.
    display overlay, `zram`, `keyd` (`Left Alt` -> `Super`), AIO V2 overlays and
    services, `chrony` + `gpsd`, and `steam-core`/`steam-extra` are already
    configured.
-   - The `root` account is locked, SSH is disabled by default, and `alarm` has
-     `sudo` access with an expired initial password (`alarm`).
-   - On desktop images, press `Ctrl+Right Alt+F2` at the login screen to switch
-     to VT2, sign in as `alarm` / `alarm`, set a new password, then run
-     `sudo chvt 1` to return to the graphical login.
+   - Choose your language, regional formats, timezone, hostname, username,
+     and password in the first-boot setup. The new account inherits the
+     stock shell, sudo and hardware permissions, and image desktop defaults.
+   - Connect to Wi-Fi during setup or later. Repository databases and keyrings
+     refresh automatically after the first connection. There are no default
+     login credentials; root is locked and SSH is disabled by default.
 
 Full instructions, 64 GB+ card expansion, and Niri keybindings are in
 [First boot](docs/desktop-images.md#first-boot).
@@ -111,6 +112,10 @@ Landlock sandbox requirement, fixing the clock and mirrors, and updating
 
 ---
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build validation, hardware testing and pull request guidance.
+
 ## Credits
 
 - [`laird/omarchy-uconsole`](https://github.com/laird/omarchy-uconsole) — upstream repository
@@ -124,4 +129,4 @@ Landlock sandbox requirement, fixing the clock and mirrors, and updating
 
 ## License
 
-MIT
+[MIT](LICENSE). Third-party packages, firmware and other upstream material retain their respective licenses.

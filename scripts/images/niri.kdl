@@ -5,13 +5,13 @@ output "DSI-1" {
 
 binds {
     Mod+H repeat=false { show-hotkey-overlay; }
-    Mod+Return hotkey-overlay-title="Open terminal" { spawn "foot"; }
-    Mod+D hotkey-overlay-title="Open application launcher" { spawn "fuzzel"; }
-    Mod+Space hotkey-overlay-title="Open Dux launcher and file search" { spawn "dms" "ipc" "call" "spotlight" "toggle"; }
-    Mod+V hotkey-overlay-title="Open clipboard history" { spawn "dms" "ipc" "call" "clipboard" "toggle"; }
-    Mod+Alt+L hotkey-overlay-title="Lock screen" { spawn "dms" "ipc" "call" "lock" "lock"; }
-    Mod+B hotkey-overlay-title="Open Firefox" { spawn "firefox"; }
-    Mod+E hotkey-overlay-title="Open file manager" { spawn "thunar"; }
+    Mod+Return repeat=false hotkey-overlay-title="Open terminal" { spawn "foot"; }
+    Mod+D repeat=false hotkey-overlay-title="Open application launcher" { spawn "fuzzel"; }
+    Mod+Space repeat=false hotkey-overlay-title="Open Dux launcher and file search" { spawn "dms" "ipc" "call" "spotlight" "toggle"; }
+    Mod+V repeat=false hotkey-overlay-title="Open clipboard history" { spawn "dms" "ipc" "call" "clipboard" "toggle"; }
+    Mod+Alt+L repeat=false hotkey-overlay-title="Lock screen" { spawn "dms" "ipc" "call" "lock" "lock"; }
+    Mod+B repeat=false hotkey-overlay-title="Open Firefox" { spawn "firefox"; }
+    Mod+E repeat=false hotkey-overlay-title="Open file manager" { spawn "thunar"; }
     Mod+Shift+R repeat=false hotkey-overlay-title="SDR++ (AIO V2)" { spawn "gio" "launch" "/usr/local/share/applications/uconsole-sdrpp-aio.desktop"; }
     Mod+Shift+G repeat=false hotkey-overlay-title="Gqrx (AIO V2)" { spawn "gio" "launch" "/usr/local/share/applications/uconsole-gqrx-aio.desktop"; }
     Mod+Shift+M repeat=false hotkey-overlay-title="Mepo (AIO V2 GPS)" { spawn "gio" "launch" "/usr/local/share/applications/uconsole-mepo-aio.desktop"; }

@@ -28,9 +28,9 @@ else
 fi
 "${pacman_cmd[@]}" "$operation" --needed --noconfirm --noprogressbar "${packages[@]}"
 # Restore stock command files if package metadata survived an incomplete install.
-if ! runuser -l alarm -c 'command -v ls && ls --version'; then
+if ! runuser -u nobody -- /usr/bin/ls --version; then
     "${pacman_cmd[@]}" -S --noconfirm --noprogressbar coreutils
-    runuser -l alarm -c 'command -v ls && ls --version'
+    runuser -u nobody -- /usr/bin/ls --version
 fi
 
 if [[ -d "$payload/stage/rootfs" ]]; then
@@ -51,20 +51,17 @@ if [[ $profile == core ]]; then
     fi
 elif [[ $profile == niri ]]; then
     "$payload/install-dux-companions"
-    install -d -m755 -o alarm -g alarm /home/alarm/.config /home/alarm/.config/niri \
-        /home/alarm/.local /home/alarm/.local/share /home/alarm/.local/share/dbus-1 \
-        /home/alarm/.local/share/dbus-1/services
-    if [[ ! -s /home/alarm/.config/niri/config.kdl ]]; then
-        install -Dm644 -o alarm -g alarm "$payload/niri.kdl" /home/alarm/.config/niri/config.kdl
+    install -d -m755 /etc/skel/.config/niri /etc/skel/.local/share/dbus-1/services
+    if [[ ! -s /etc/skel/.config/niri/config.kdl ]]; then
+        install -Dm644 "$payload/niri.kdl" /etc/skel/.config/niri/config.kdl
     fi
-    if [[ ! -s /home/alarm/.config/mimeapps.list ]]; then
-        install -Dm644 -o alarm -g alarm "$payload/niri-mimeapps.list" /home/alarm/.config/mimeapps.list
+    if [[ ! -s /etc/skel/.config/mimeapps.list ]]; then
+        install -Dm644 "$payload/niri-mimeapps.list" /etc/skel/.config/mimeapps.list
     fi
-    if [[ ! -s /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service ]]; then
-        install -Dm644 -o alarm -g alarm "$payload/org.freedesktop.secrets.service" \
-            /home/alarm/.local/share/dbus-1/services/org.freedesktop.secrets.service
+    if [[ ! -s /etc/skel/.local/share/dbus-1/services/org.freedesktop.secrets.service ]]; then
+        install -Dm644 "$payload/org.freedesktop.secrets.service" \
+            /etc/skel/.local/share/dbus-1/services/org.freedesktop.secrets.service
     fi
-    chown -R alarm:alarm /home/alarm/.config /home/alarm/.local
     if [[ ! -s /etc/xdg/xdg-desktop-portal/niri-portals.conf ]]; then
         install -d -m755 /etc/xdg/xdg-desktop-portal
         cat > /etc/xdg/xdg-desktop-portal/niri-portals.conf <<'PORTALS'
@@ -73,8 +70,8 @@ default=gtk;
 org.freedesktop.impl.portal.Secret=gnome-keyring;
 PORTALS
     fi
-    runuser -u alarm -- niri validate -c /home/alarm/.config/niri/config.kdl
-    runuser -u alarm -- dms version
+    runuser -u nobody -- niri validate -c /etc/skel/.config/niri/config.kdl
+    runuser -u nobody -- dms version
     if [[ ! ( -L /etc/systemd/user/niri.service.wants/dms.service \
            && -e /etc/systemd/user/niri.service.wants/dms.service ) ]]; then
         systemctl --global add-wants niri.service dms.service
@@ -84,22 +81,20 @@ PORTALS
         systemctl --root=/ enable cups.socket
     fi
 elif [[ $profile == plasma ]]; then
-    # KGlobalAccel uses per-user application shortcut settings; do not
-    # overwrite any explicitly configured shortcuts in a reused image.
-    install -d -m755 -o alarm -g alarm /home/alarm/.config
-    shortcuts=/home/alarm/.config/kglobalshortcutsrc
+    # New accounts copy the native per-user shortcut defaults from /etc/skel.
+    install -d -m755 /etc/skel/.config
+    shortcuts=/etc/skel/.config/kglobalshortcutsrc
     while read -r desktop shortcut; do
-        current=$(runuser -u alarm -- kreadconfig6 --file "$shortcuts" \
-            --group services --group "$desktop" --key _launch --default __unset__)
+        current=$(kreadconfig6 --file "$shortcuts" --group services --group "$desktop" --key _launch --default __unset__)
         if [[ $current == __unset__ ]]; then
-            runuser -u alarm -- kwriteconfig6 --file "$shortcuts" \
-                --group services --group "$desktop" --key _launch "$shortcut"
+            kwriteconfig6 --file "$shortcuts" --group services --group "$desktop" --key _launch "$shortcut"
         fi
     done <<'SHORTCUTS'
 org.kde.konsole.desktop Meta+Return
 firefox.desktop Meta+B
 org.kde.dolphin.desktop Meta+E
 SHORTCUTS
+    chmod 0644 "$shortcuts"
     if [[ ! ( -L /etc/systemd/system/sockets.target.wants/cups.socket \
            && -e /etc/systemd/system/sockets.target.wants/cups.socket ) ]]; then
         systemctl --root=/ enable cups.socket
