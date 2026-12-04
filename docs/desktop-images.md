@@ -153,6 +153,7 @@ Alt acts as Super (`Mod`)** and **Right Alt stays Alt**. Bindings from
 | `Super+B` | Open Firefox |
 | `Super+E` | Open Thunar file manager |
 | `Super+Alt+L` | Lock screen |
+| `Super+H` | Show Niri's built-in shortcut help |
 | `Super+Q` | Close focused window |
 | `Super+Arrow keys` | Focus left/right column or up/down window |
 | `Super+F` | Maximize column |
