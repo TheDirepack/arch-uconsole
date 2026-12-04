@@ -112,13 +112,15 @@ jobs:
     env:
       UCONSOLE_DISPOSABLE_BUILD: '1'
       UCONSOLE_FROZEN_SYNC: '1'
-      UCONSOLE_BUILD_DIR: ${{ runner.temp }}/image-build
-      UCONSOLE_IMAGE_DIR: ${{ runner.temp }}/images
-      UCONSOLE_PREBUILT_DIR: ${{ runner.temp }}/prebuilt
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Set workspace paths
+        run: |
+          echo "UCONSOLE_BUILD_DIR=$RUNNER_TEMP/image-build" >> "$GITHUB_ENV"
+          echo "UCONSOLE_IMAGE_DIR=$RUNNER_TEMP/images" >> "$GITHUB_ENV"
+          echo "UCONSOLE_PREBUILT_DIR=$RUNNER_TEMP/prebuilt" >> "$GITHUB_ENV"
       - run: bash scripts/install-ci-dependencies.sh image
       - uses: actions/download-artifact@v4
         with:
@@ -165,13 +167,15 @@ jobs:
     env:
       UCONSOLE_DISPOSABLE_BUILD: '1'
       UCONSOLE_FROZEN_SYNC: '1'
-      UCONSOLE_BUILD_DIR: ${{ runner.temp }}/image-build
-      UCONSOLE_IMAGE_DIR: ${{ runner.temp }}/images
       PROFILE: ${{ matrix.profile }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Set workspace paths
+        run: |
+          echo "UCONSOLE_BUILD_DIR=$RUNNER_TEMP/image-build" >> "$GITHUB_ENV"
+          echo "UCONSOLE_IMAGE_DIR=$RUNNER_TEMP/images" >> "$GITHUB_ENV"
       - run: bash scripts/install-ci-dependencies.sh image
       - uses: actions/download-artifact@v4
         with:
