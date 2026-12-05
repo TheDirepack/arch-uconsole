@@ -56,7 +56,7 @@ if [[ ! -x /usr/local/bin/aio-run ]]; then
     install -m644 "$payload/aio-v2/"{aio-rtc-fix,bt-set-address}.service /etc/systemd/system/
     install -Dm644 "$payload/aio-v2/gpsd" /etc/default/gpsd
     install -Dm644 "$payload/aio-v2/60-gpio.rules" /etc/udev/rules.d/60-gpio.rules
-    install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/user/
+    install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/system/
 fi
 if [[ ! ( -L /etc/systemd/system/sysinit.target.wants/aio-rtc-fix.service \
        && -e /etc/systemd/system/sysinit.target.wants/aio-rtc-fix.service \
@@ -75,10 +75,13 @@ test -s "$defaults"
     printf '%s\n' gpio uucp rtlsdr
 } | sort -u > "$defaults.new"
 mv "$defaults.new" "$defaults"
-if [[ ! ( -L /etc/systemd/user/timers.target.wants/aio-reap.timer \
-       && -e /etc/systemd/user/timers.target.wants/aio-reap.timer ) ]]; then
-    systemctl --global enable aio-reap.timer
-fi
+# One global reaper, including when no desktop user is logged in.
+install -m755 "$payload/sdr/aio-run" "$payload/sdr/sdr-launch" /usr/local/bin/
+install -Dm644 "$payload/aio-v2/aio-rails.conf" /usr/lib/tmpfiles.d/uconsole-aio.conf
+install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/system/
+systemctl --root=/ enable aio-reap.timer
+rm -f /etc/systemd/user/timers.target.wants/aio-reap.timer
+systemd-analyze --root=/ --man=no verify aio-reap.service aio-reap.timer
 
 # Boot configuration is normalized once by configure-aio-boot. GPSD uses
 # the serial device documented for the selected compute module.
