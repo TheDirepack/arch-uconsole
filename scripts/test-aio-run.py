@@ -30,12 +30,15 @@ class Rails(unittest.TestCase):
             "pinctrl": """#!/bin/sh
 case "$2" in 23) r=USB;; 16) r=LORA;; 27) r=GPS;; 7) r=SDR;; *) exit 1;; esac
 [ ! -e "$MOCK/fail-read" ] || exit 1
-printf '%s: op | %s\\n' "$2" "$(cat "$MOCK/$r")"
+mode=op
+[ ! -f "$MOCK/$r.mode" ] || mode=$(cat "$MOCK/$r.mode")
+printf '%s: %s -- pd | %s\\n' "$2" "$mode" "$(cat "$MOCK/$r")"
 """,
             "aiov2_ctl": """#!/bin/sh
 echo "$1 $2" >> "$MOCK/log"
 [ ! -e "$MOCK/fail-$1-$2" ] || exit 1
 [ ! -e "$MOCK/silent-$1-$2" ] || exit 0
+[ ! -f "$MOCK/$1.mode" ] || echo op > "$MOCK/$1.mode"
 case "$2" in on) echo hi > "$MOCK/$1";; off) echo lo > "$MOCK/$1";; esac
 """,
         }.items():
@@ -166,6 +169,43 @@ sys.exit(0)
         self.assert_rail("USB", "hi")
         time.sleep(2.2)
         self.assertEqual(self.run_aio("--reap").returncode, 0)
+        self.assert_rail("USB", "lo")
+
+    def test_atomic_instance_reservation(self):
+        args = ("--single-instance", "radio-test", "USB", "--", "sh", "-c",
+                'echo launched >> "$MOCK/launches"; sleep 1')
+        first = self.start(*args)
+        second = self.start(*args)
+        self.assertEqual(first.wait(timeout=5), 0)
+        self.assertEqual(second.wait(timeout=5), 0)
+        self.assertEqual((self.root / "launches").read_text().splitlines(), ["launched"])
+        self.assert_rail("USB", "lo")
+        self.assertEqual(self.run_aio(*args).returncode, 0)
+        self.assertEqual(len((self.root / "launches").read_text().splitlines()), 2)
+
+    def test_instance_survives_direct_child(self):
+        args = ("--single-instance", "radio-test", "USB", "--")
+        self.assertEqual(self.run_aio(*args, "sh", "-c",
+                                     'sleep 2 >/dev/null 2>&1 &').returncode, 0)
+        self.assertEqual(self.run_aio(*args, "sh", "-c",
+                                     'touch "$MOCK/duplicate"').returncode, 0)
+        self.assertFalse((self.root / "duplicate").exists())
+        self.assert_rail("USB", "hi")
+        time.sleep(2.2)
+        self.assertEqual(self.run_aio("--reap").returncode, 0)
+        self.assert_rail("USB", "lo")
+
+    def test_alternate_function_high_is_not_enabled(self):
+        (self.root / "USB").write_text("hi")
+        (self.root / "USB.mode").write_text("a0")
+        self.assertEqual(self.run_aio("USB", "--", "true").returncode, 0)
+        self.assertEqual((self.root / "log").read_text().splitlines(), ["USB on", "USB off"])
+        (self.root / "USB").write_text("hi")
+        (self.root / "USB.mode").write_text("a0")
+        (self.root / "silent-USB-on").touch()
+        result = self.run_aio("USB", "--", "sh", "-c", 'touch "$MOCK/ran"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "ran").exists())
         self.assert_rail("USB", "lo")
 
     def test_read_failure_and_status(self):

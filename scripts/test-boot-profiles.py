@@ -2,6 +2,7 @@
 """Test the actual boot configuration helper on disposable fixtures."""
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +73,41 @@ class BootProfiles(unittest.TestCase):
                 (root / names[-1]).unlink()
                 with self.assertRaises(ValueError):
                     boot.check_files(root, module)
+
+    def test_external_rtc_selection_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            internal = root / "class/rtc/rtc0"
+            internal.mkdir(parents=True)
+            (internal / "name").write_text("rp1-rtc")
+            external = root / "class/rtc/rtc2"
+            external.mkdir()
+            (external / "name").write_text("rtc-pcf85063")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for name, contents in (
+                ("hwclock", '#!/bin/sh\nprintf "%s\\n" "$@"\nexit "${MOCK_RTC_STATUS:-0}"\n'),
+                ("sleep", "#!/bin/sh\nexit 0\n"),
+            ):
+                command = bin_dir / name
+                command.write_text(contents)
+                command.chmod(0o755)
+            env = dict(os.environ, AIO_RTC_SYSFS=folder,
+                       PATH=str(bin_dir) + ":" + os.environ["PATH"])
+            script = ROOT / "config/aio-v2/aio-rtc-fix"
+            result = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("--rtc=/dev/rtc2", result.stdout)
+            self.assertNotIn("rtc0", result.stdout)
+            result = subprocess.run(["sh", str(script)], env=dict(env, MOCK_RTC_STATUS="1"),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("clock synchronization failed", result.stderr)
+            (external / "name").unlink()
+            result = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("RTC unavailable", result.stderr)
+            self.assertEqual(result.stdout, "")
 
     def test_cm5_repair_refused(self):
         with tempfile.TemporaryDirectory() as folder:
