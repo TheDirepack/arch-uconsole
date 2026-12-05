@@ -595,7 +595,7 @@ cp -a \
 cp -a \
     "$repo/config/aio-v2/aio-reap.service" \
     "$repo/config/aio-v2/aio-reap.timer" \
-    "$unit_root/etc/systemd/user/"
+    "$unit_root/etc/systemd/system/"
 
 shopt -s nullglob
 niri_user_units=("$repo/config/image/niri/etc/systemd/user/"*.service)
