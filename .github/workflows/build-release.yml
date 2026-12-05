@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       module:
-        description: Compute module (CM5 experimental)
+        description: Compute module (CM5 experimental; both for release rehearsal)
         type: choice
-        options: [cm4, cm5]
+        options: [cm4, cm5, both]
         default: cm4
 
 permissions:
@@ -21,7 +21,8 @@ permissions:
 
 concurrency:
   group: image-release-${{ github.ref }}
-  cancel-in-progress: false
+  # Superseded PR builds cannot qualify the current head. Never cancel a release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   preflight:
@@ -41,14 +42,8 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          # Shared image code can affect either module; avoid a fragile allowlist.
-          if [[ "$EVENT" == push || "$EVENT" == pull_request ]]; then
-            echo 'matrix=["cm4","cm5"]' >> "$GITHUB_OUTPUT"
-          elif [[ "$REQUESTED_MODULE" == cm5 && "$EVENT" == workflow_dispatch ]]; then
-            echo 'matrix=["cm5"]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'matrix=["cm4"]' >> "$GITHUB_OUTPUT"
-          fi
+          matrix=$(bash scripts/select-image-modules.sh "$EVENT" "$REQUESTED_MODULE")
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
       - name: Validate release target
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -68,6 +63,7 @@ jobs:
           for script in scripts/build-desktop-images.sh scripts/images/host-build-packages scripts/images/host-prefetch-packages scripts/install-ci-dependencies.sh scripts/prepare-release-assets.sh scripts/test-release-assets.sh; do
             bash -n "$script"
           done
+          bash scripts/test-image-modules.sh
           bash scripts/test-release-assets.sh
       - name: Test durable guest completion verification
         run: |
