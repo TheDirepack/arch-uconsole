@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Use fake pinctrl/aiov2_ctl and real processes; no GPIO or root required."""
 import os
+import pwd
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +74,36 @@ case "$2" in on) echo hi > "$MOCK/$1";; off) echo lo > "$MOCK/$1";; esac
         (self.root / "USB").write_text("hi")
         self.assertEqual(self.run_aio("USB", "--", "true").returncode, 0)
         self.assert_rail("USB", "hi")
+
+    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("runuser"),
+                         "actual cross-UID test requires root")
+    def test_cross_user_overlap(self):
+        account = pwd.getpwnam("nobody")
+        # Share a setgid state directory just as systemd-tmpfiles does on device.
+        self.root.chmod(0o755)
+        os.chown(self.state, 0, account.pw_gid)
+        self.state.chmod(0o2770)
+        for rail in ("USB", "LORA", "GPS", "SDR"):
+            os.chown(self.root / rail, 0, account.pw_gid)
+            (self.root / rail).chmod(0o660)
+        log = self.root / "log"
+        log.touch()
+        os.chown(log, 0, account.pw_gid)
+        log.chmod(0o660)
+        # Copy the executable outside the potentially non-traversable checkout.
+        script = self.root / "aio-run"
+        shutil.copyfile(RUNNER, script)
+        script.chmod(0o755)
+        first = self.start("USB", "--", "sh", "-c", 'touch "$MOCK/ready"; sleep 3')
+        self.wait_file(self.root / "ready")
+        second = subprocess.run(
+            ["runuser", "-u", "nobody", "--", sys.executable, str(script),
+             "USB", "--", "true"], env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assert_rail("USB", "hi")
+        self.assertEqual(first.wait(timeout=6), 0)
+        self.assert_rail("USB", "lo")
+        self.assertEqual(log.read_text().splitlines(), ["USB on", "USB off"])
 
     def test_partial_and_silent_failure(self):
         (self.root / "silent-LORA-on").touch()

@@ -155,7 +155,7 @@ def handle_signal(signum, _frame):
     requested_signal = signum
 
 
-def launch(rails, argv):
+def launch(rails, argv, child_umask):
     owner = os.getpid()
     lease = {"owner": owner, "owner_start": proc_info(owner)[2], "rails": []}
     path = STATE / (uuid.uuid4().hex + ".lease")
@@ -182,7 +182,7 @@ def launch(rails, argv):
         if requested_signal:
             return 128 + requested_signal
         with locked():
-            child = subprocess.Popen(argv, start_new_session=True)
+            child = subprocess.Popen(argv, start_new_session=True, umask=child_umask)
             lease["session"] = child.pid
             info = proc_info(child.pid)
             lease["session_start"] = info[2] if info else None
@@ -219,7 +219,7 @@ def launch(rails, argv):
 
 
 def main():
-    os.umask(0o007)
+    child_umask = os.umask(0o007)
     if sys.argv[1:] == ["--reap"]:
         with locked():
             return 0 if restore_unused() else 1
@@ -232,7 +232,7 @@ def main():
         return 2
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, handle_signal)
-    return launch(rails, sys.argv[3:])
+    return launch(rails, sys.argv[3:], child_umask)
 
 
 if __name__ == "__main__":
