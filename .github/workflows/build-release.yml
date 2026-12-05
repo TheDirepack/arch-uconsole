@@ -21,7 +21,8 @@ permissions:
 
 concurrency:
   group: image-release-${{ github.ref }}
-  cancel-in-progress: false
+  # Superseded PR builds cannot qualify the current head. Never cancel a release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   preflight:
