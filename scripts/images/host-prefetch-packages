@@ -260,7 +260,7 @@ preferred = {
 roots_by_profile = {
     'base': [
         'archlinuxarm-keyring',
-        'linux-uconsole-cm4-git',
+        'linux-uconsole-' + os.environ.get('UCONSOLE_MODULE', 'cm4') + '-git',
         'linux-firmware',
         'pipewire',
         'pipewire-pulse',
@@ -595,7 +595,7 @@ cp -a \
 cp -a \
     "$repo/config/aio-v2/aio-reap.service" \
     "$repo/config/aio-v2/aio-reap.timer" \
-    "$unit_root/etc/systemd/user/"
+    "$unit_root/etc/systemd/system/"
 
 shopt -s nullglob
 niri_user_units=("$repo/config/image/niri/etc/systemd/user/"*.service)
@@ -613,7 +613,7 @@ case $profile in
             chronyd.service gpsd.socket gpsd.service bluetooth.service \
             power-profiles-daemon.service aio-rtc-fix.service bt-set-address.service \
             steamos-repos.timer
-        systemctl --root="$unit_root" --global enable aio-reap.timer
+        systemctl --root="$unit_root" enable aio-reap.timer
         systemctl --root="$unit_root" set-default multi-user.target
         ;;
     niri-dux)

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Apply the AIO V2 settings to one explicit compute-module section."""
+import argparse
+from pathlib import Path
+import re
+
+SETTINGS = {
+    "cm4": ("enable_uart=1", "dtparam=i2c_arm=on",
+            "dtoverlay=i2c-rtc,pcf85063a", "dtoverlay=spi1-1cs"),
+    "cm5": ("dtparam=uart0", "dtparam=rtc=off",
+            "dtoverlay=i2c-rtc,pcf85063a,i2c_csi_dsi0", "dtoverlay=spi1-1cs"),
+}
+
+
+def configure(text, module):
+    lines = text.splitlines()
+    sections = [i for i, line in enumerate(lines) if re.fullmatch(
+        r"\s*\[" + module + r"\]\s*(?:#.*)?", line)]
+    if len(sections) != 1:
+        raise ValueError(f"expected exactly one [{module}] section")
+    start = sections[0] + 1
+    end = next((i for i in range(start, len(lines))
+                if re.match(r"\s*\[", lines[i])), len(lines))
+    block = lines[start:end]
+    expected_kernel = f"kernel=vmlinuz-linux-uconsole-{module}-git"
+    expected_initramfs = f"initramfs initramfs-linux-uconsole-{module}-git.img followkernel"
+    directives = [line.strip() for line in block]
+    if [line for line in directives if line.startswith("kernel=")] != [expected_kernel]:
+        raise ValueError(f"expected one {expected_kernel}")
+    if [line for line in directives if line.startswith("initramfs ")] != [expected_initramfs]:
+        raise ValueError(f"expected one {expected_initramfs}")
+    output = []
+    overlay_found = False
+    for line in block:
+        stripped = line.strip()
+        if stripped == "dtoverlay=clockworkpi-uconsole" and module == "cm4":
+            stripped = "dtoverlay=clockworkpi-uconsole-cm4"
+            line = stripped
+        if stripped == f"dtoverlay=clockworkpi-uconsole-{module}":
+            if overlay_found:
+                raise ValueError("duplicate uConsole overlay")
+            overlay_found = True
+        # Normalize only the selected module's AIO parameters.
+        if re.fullmatch(r"dtoverlay=(?:i2c-rtc(?:,.*)?|spi1-1cs(?:,.*)?)", stripped):
+            continue
+        if module == "cm4" and re.fullmatch(r"(?:enable_uart|dtparam=i2c_arm)=.*", stripped):
+            continue
+        if module == "cm5" and re.fullmatch(r"dtparam=(?:uart0|rtc|spi)(?:=.*)?", stripped):
+            continue
+        output.append(line)
+    if not overlay_found:
+        raise ValueError(f"missing {module} uConsole overlay")
+    while output and not output[-1].strip():
+        output.pop()
+    output.extend(("", *SETTINGS[module], ""))
+    result = lines[:start] + output + lines[end:]
+    # Keep the existing common amplifier setting used by both images.
+    result = ["gpio=11=op,dh" if line.strip() == "# gpio=11=op,dh" else line
+              for line in result]
+    return "\n".join(result) + "\n"
+
+
+def check_files(boot, module):
+    required = [f"vmlinuz-linux-uconsole-{module}-git",
+                f"initramfs-linux-uconsole-{module}-git.img",
+                f"overlays/clockworkpi-uconsole-{module}.dtbo",
+                "overlays/i2c-rtc.dtbo", "overlays/spi1-1cs.dtbo"]
+    if module == "cm4":
+        required.extend(("start4.elf", "fixup4.dat", "bootcode.bin", "bcm2711-rpi-cm4.dtb"))
+    else:
+        required.append("bcm2712-rpi-cm5-cm5io.dtb")
+    required.extend((f"overlays/vc4-kms-v3d-pi{'4' if module == 'cm4' else '5'}.dtbo",
+                     "overlays/dwc2.dtbo",
+                     f"overlays/audremap{'-pi5' if module == 'cm5' else ''}.dtbo"))
+    for name in required:
+        path = boot / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"missing boot artifact: {path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("module", choices=SETTINGS)
+    parser.add_argument("boot_dir", type=Path)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--verify-files", action="store_true")
+    args = parser.parse_args()
+    config = args.boot_dir / "config.txt"
+    old = config.read_text()
+    new = configure(old, args.module)
+    cmdline = args.boot_dir / "cmdline.txt"
+    original_cmdline = cmdline.read_text()
+    # The CM4 serial console occupies the same UART as the GPS.
+    cleaned_cmdline = original_cmdline
+    if args.module == "cm4":
+        cleaned_cmdline = " ".join(token for token in original_cmdline.split()
+                                   if not re.fullmatch(r"console=(?:serial0|ttyS0)(?:,.*)?", token)) + "\n"
+    if args.verify_files:
+        check_files(args.boot_dir, args.module)
+    if args.check:
+        if new != old or cleaned_cmdline != original_cmdline:
+            parser.error("selected module config or cmdline not normalized")
+    else:
+        if new != old:
+            config.write_text(new)
+        if cleaned_cmdline != original_cmdline:
+            cmdline.write_text(cleaned_cmdline)
+
+
+if __name__ == "__main__":
+    main()

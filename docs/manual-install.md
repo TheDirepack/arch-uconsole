@@ -44,7 +44,7 @@ With the card still mounted on your host machine (replace `/path/to/BOOT` with
 your mounted boot partition, e.g., `/mnt/boot` or `/Volumes/BOOT`):
 
 ```bash
-./scripts/fix-boot-firmware.sh /path/to/BOOT
+./scripts/fix-boot-firmware.sh --module cm4 /path/to/BOOT
 ```
 
 Or fetch the files directly:
@@ -210,3 +210,7 @@ Both `systemctl start` calls are needed immediately: the setup unit formats
 - [SDR toolkit](sdr-toolkit.md) & [AIO V2 and ARM SDR fixes](aio-sdr-fixes.md) — radio apps and ARM64/CM4 fixes
 - [SteamOS aarch64 repositories](steamos-aarch64.md) — `steam-core` and `steam-extra`
 - [Security tooling](security-tools.md), [Shell setup](shell-setup.md), [Desktop fixes](desktop-fixes.md), and [Extras on ARM](extras.md)
+
+### CM5 / AIO V2 manual setup (experimental)
+
+Use the matching upstream CM5 base image/kernel; the CM4 and CM5 kernels conflict and cannot coexist. Do not run the CM4 firmware repair. Back up `/boot/config.txt` and `/boot/cmdline.txt`, then use `sudo python3 scripts/images/configure-aio-boot cm5 /boot --verify-files`. Set `DEVICES="/dev/ttyAMA0"` in `/etc/default/gpsd`; check the external RTC and UART on real hardware before relying on either. See [AIO V2](aio-v2.md#cm5-experimental-profile).

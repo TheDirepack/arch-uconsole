@@ -20,5 +20,7 @@ jobs:
         run: bash scripts/validate-shell.sh
       - name: Test checkpoint planning and invalidation
         run: bash scripts/test-image-checkpoints.sh
+      - name: Test AIO shared rail ownership
+        run: sudo python3 scripts/test-aio-run.py
       - name: Test first-boot setup flow
         run: sudo bash scripts/test-first-boot.sh

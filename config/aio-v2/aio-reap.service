@@ -1,6 +1,7 @@
-# User unit: install to ~/.config/systemd/user/ with aio-reap.timer
 [Unit]
-Description=Switch off AIO V2 rails left on by an interrupted aio-run
+Description=Restore orphaned AIO V2 power rails
+After=systemd-tmpfiles-setup.service
+ConditionPathIsDirectory=/run/uconsole-aio
 
 [Service]
 Type=oneshot

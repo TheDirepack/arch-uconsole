@@ -1,4 +1,4 @@
-# uConsole CM4 core and desktop images
+# uConsole CM4 and CM5 core and desktop images
 
 All three images target the ClockworkPi uConsole with a Raspberry Pi Compute
 Module 4. **Core** builds an Arch Linux ARM system with the uConsole CM4 kernel,
@@ -150,10 +150,10 @@ Alt acts as Super (`Mod`)** and **Right Alt stays Alt**. Bindings from
 | `Super+D` | Open Fuzzel application launcher |
 | `Super+Space` | Toggle Dux launcher and file search |
 | `Super+V` | Toggle clipboard history |
+| `Super+H` | Show Niri's built-in shortcut help |
 | `Super+B` | Open Firefox |
 | `Super+E` | Open Thunar file manager |
 | `Super+Alt+L` | Lock screen |
-| `Super+H` | Show Niri's built-in shortcut help |
 | `Super+Q` | Close focused window |
 | `Super+Arrow keys` | Focus left/right column or up/down window |
 | `Super+F` | Maximize column |
@@ -161,6 +161,24 @@ Alt acts as Super (`Mod`)** and **Right Alt stays Alt**. Bindings from
 | `Print` | Take screenshot |
 | `Super+Shift+E` | Exit Niri session |
 | Volume / Play / Prev / Next / Brightness keys | Adjust audio, MPRIS playback, and backlight (works on lock screen) |
+
+---
+
+## Shared desktop application shortcuts
+
+Left Alt is mapped to Super/Meta by keyd; Right Alt remains available. Both desktop images provide these defaults (user-overridable):
+
+| Shortcut | Niri + Dux | Plasma Bigscreen |
+|---|---|---|
+| Super+Return | Foot terminal | Konsole |
+| Super+B | Firefox | Firefox |
+| Super+E | Thunar | Dolphin |
+| Super+Shift+R | SDR++ (AIO V2) | SDR++ (AIO V2) |
+| Super+Shift+G | Gqrx (AIO V2) | Gqrx (AIO V2) |
+| Super+Shift+M | Mepo (AIO V2 GPS) | Mepo (AIO V2 GPS) |
+| Super+Shift+P | PyGPSClient | PyGPSClient |
+
+Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and uses the existing KDE Dolphin shortcut, preserves Konsole's Ctrl+Alt+T while adding Super+Return, and registers Firefox through KDE's native global-accelerator desktop-file directory. User settings remain overridable; new accounts inherit the shortcut template in `/etc/skel`. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for physical qualification of shared rail ownership and cleanup. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.
 
 ---
 
@@ -173,7 +191,7 @@ a Linux host:
 ./scripts/build-desktop-images.sh [OPTIONS] [core|plasma-bigscreen|niri-dux ...]
 ```
 
-When no profile is given, it builds all three (`core`, `plasma-bigscreen`,
+For an experimental CM5 build, set `UCONSOLE_MODULE=cm5` (default `cm4`). The upstream base image, kernel, boot configuration, checkpoints and output names are selected explicitly; CM5 images are not yet hardware-qualified. Use separate build directories for independent repository snapshots. When no profile is given, it builds all three (`core`, `plasma-bigscreen`,
 `niri-dux`). Allow at least **60 GB** of free space for all three profiles.
 Built images and `.sha256` files go to `images/`, while logs, downloads, and
 reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
@@ -195,6 +213,8 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
   natively on the host instead of inside QEMU.
 
 ### Automated releases
+
+Each release includes six images (Core, Plasma Bigscreen and Niri + Dux for CM4 and CM5). CM5 is explicitly hardware-unverified in release notes and asset labels. Filenames and checksums retain the module name, including split downloads. Publication requires all six image builds to pass.
 
 The [release workflow](../.github/workflows/build-release.yml) runs on
 `ubuntu-26.04-arm` exclusively. Local Linux hosts retain support for both
@@ -296,6 +316,7 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `UCONSOLE_BUILD_DIR` | Intermediate/checkpoint directory (default: `.image-build`) |
 | `UCONSOLE_IMAGE_DIR` | Output image directory (default: `images`) |
 | `UCONSOLE_IMAGE_SIZE` | Target disk image size (default: `28G`) |
+| `UCONSOLE_MODULE` | `cm4` (default) or experimental `cm5`; module-specific checkpoints and outputs |
 | `UCONSOLE_VM_CPUS` | Override adaptive QEMU vCPU count (`min(host_cpus, 4)`) |
 | `UCONSOLE_VM_MEMORY` | Override adaptive QEMU RAM in MiB (`clamp(host_mem / 4, 2048, 4096)`) |
 | `UCONSOLE_VM_TIMEOUT` | QEMU guest timeout (default: `240m`) |
@@ -308,18 +329,4 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `UCONSOLE_DISPOSABLE_BUILD` | Consume checkpoints and prune package caches (one profile, disposable workspace only) |
 | `UCONSOLE_VM_ACCEL` | auto, tcg or kvm; auto selects accessible KVM on ARM64, otherwise TCG |
 
-## Shared desktop application shortcuts
-
-Left Alt is mapped to Super/Meta by keyd; Right Alt remains available. Both desktop images provide these defaults (user-overridable):
-
-| Shortcut | Niri + Dux | Plasma Bigscreen |
-|---|---|---|
-| Super+Return | Foot terminal | Konsole |
-| Super+B | Firefox | Firefox |
-| Super+E | Thunar | Dolphin |
-| Super+Shift+R | SDR++ (AIO V2) | SDR++ (AIO V2) |
-| Super+Shift+G | Gqrx (AIO V2) | Gqrx (AIO V2) |
-| Super+Shift+M | Mepo (AIO V2 GPS) | Mepo (AIO V2 GPS) |
-| Super+Shift+P | PyGPSClient | PyGPSClient |
-
-Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and uses the existing KDE Dolphin shortcut, preserves Konsole's Ctrl+Alt+T while adding Super+Return, and registers Firefox through KDE's native global-accelerator desktop-file directory. User settings remain overridable; new accounts inherit the shortcut template in `/etc/skel`. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for shared rail ownership and cleanup improvements. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.
+Boot-configuration changes automatically qualify both CM4 and experimental CM5 using the same package bundle and independent Core/desktop image jobs. Ordinary PRs remain CM4-only. Release tags build and publish all three profiles for both modules; a manual workflow dispatch can select either module without publishing. Artifact and download filenames include the module. Release notes and individual CM5 asset labels explicitly say **hardware-unverified**. Successful image provisioning does not establish CM5 hardware compatibility.

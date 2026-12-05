@@ -12,7 +12,10 @@ build=${UCONSOLE_BUILD_DIR:-"$repo/.image-build"}
 output=${UCONSOLE_IMAGE_DIR:-"$repo/images"}
 image_size=${UCONSOLE_IMAGE_SIZE:-28G}
 base_tag=v2026.07.04
-base_url="https://github.com/wdkdot/uconsole-arch/releases/download/$base_tag/uconsole-arch-cm4.img.zst"
+module=${UCONSOLE_MODULE:-cm4}
+case $module in cm4|cm5) ;; *) echo 'UCONSOLE_MODULE must be cm4 or cm5' >&2; exit 2 ;; esac
+export UCONSOLE_MODULE="$module"
+base_url="https://github.com/wdkdot/uconsole-arch/releases/download/$base_tag/uconsole-arch-$module.img.zst"
 virt_url=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/netboot
 
 usage() {
@@ -42,6 +45,7 @@ Environment overrides:
   UCONSOLE_BUILD_DIR         Intermediate/checkpoint dir (default: .image-build)
   UCONSOLE_IMAGE_DIR         Output image dir (default: images)
   UCONSOLE_IMAGE_SIZE        Target disk image size (default: 28G)
+  UCONSOLE_MODULE            cm4 (default) or experimental cm5
   UCONSOLE_VM_CPUS           Override adaptive QEMU vCPU count
   UCONSOLE_VM_MEMORY         Override adaptive QEMU RAM in MiB
   UCONSOLE_VM_TIMEOUT        QEMU guest timeout (default: 240m)
@@ -167,19 +171,19 @@ plan_checkpoints() {
     core_key=$("$repo/scripts/images/checkpoint-key" "$repo" "$build" core "$image_size" "$base_tag") || core_key=
     base_exists=0
     core_exists=0
-    if [[ -s "$build/cm4-common.img" && -s "$build/cm4-common.key" &&
-          $(cat "$build/cm4-common.key") == "$base_key" ]]; then
+    if [[ -s "$build/$module-common.img" && -s "$build/$module-common.key" &&
+          $(cat "$build/$module-common.key") == "$base_key" ]]; then
         base_exists=1
     fi
-    if [[ -n $core_key && -s "$build/cm4-core.img" && -s "$build/cm4-core.key" &&
-          $(cat "$build/cm4-core.key") == "$core_key" ]]; then
+    if [[ -n $core_key && -s "$build/$module-core.img" && -s "$build/$module-core.key" &&
+          $(cat "$build/$module-core.key") == "$core_key" ]]; then
         core_exists=1
     fi
     if [[ ${UCONSOLE_FORCE_SYNC:-0} == 1 && ${UCONSOLE_FROZEN_SYNC:-0} != 1 &&
           -z ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
         core_exists=0
     fi
-    if (( reuse_core && ! core_exists )) && [[ -s "$build/cm4-core.img" ]]; then
+    if (( reuse_core && ! core_exists )) && [[ -s "$build/$module-core.img" ]]; then
         echo 'Core checkpoint inputs or repository snapshot changed; use --rebuild-core.' >&2
         return 1
     fi
@@ -325,8 +329,9 @@ if (( dry_run )); then
     printf '  Build dir:        %s\n' "$build"
     printf '  Output dir:       %s\n' "$output"
     printf '  Image size:       %s\n' "$image_size"
-    printf '  cm4-common.img:   %s\n' "$base_status"
-    printf '  cm4-core.img:     %s\n' "$core_status"
+    printf '  Module:           %s\n' "$module"
+    printf '  %s-common.img:   %s\n' "$module" "$base_status"
+    printf '  %s-core.img:     %s\n' "$module" "$core_status"
     printf '  Host prefetch:    %s\n' "$prefetch_desc"
     printf '  Host wheelhouse:  %s\n' "$wheels_desc"
     printf '  Host cross-build: %s\n' "$cross_desc"
@@ -401,6 +406,8 @@ prepare_payload_template() {
     rm -rf -- "$payload_template"
     mkdir -p "$payload_template/payload"
     cp "$repo/scripts/images/guest-init" "$payload_template/build-init"
+    cp "$repo/scripts/images/configure-aio-boot" "$payload_template/payload/"
+    printf '%s\n' "$module" > "$payload_template/payload/module"
     cp "$repo/scripts/images/"{provision,configure-graphical-login,install-apps,install-dux-companions,install-mepo,install-sdr,install-satdump,build-sdr-packages,niri-mimeapps.list,common-packages.txt,sdr-packages.txt,plasma-packages.txt,niri-packages.txt,niri.kdl,rotate-panel,rotate-panel.desktop} \
         "$payload_template/payload/"
     cp -a "$repo/scripts/sdr" "$repo/config/aio-v2" "$payload_template/payload/"
@@ -637,7 +644,8 @@ prepare_host_stage() (
             install -Dm644 "$repo/config/aio-v2/60-gpio.rules" "$rootfs/etc/udev/rules.d/60-gpio.rules"
             install -d "$rootfs/etc/systemd/system" "$rootfs/etc/systemd/user" "$rootfs/usr/local/bin"
             install -m644 "$repo/config/aio-v2/"{aio-rtc-fix,bt-set-address}.service "$rootfs/etc/systemd/system/"
-            install -m644 "$repo/config/aio-v2/"aio-reap.{service,timer} "$rootfs/etc/systemd/user/"
+            install -m644 "$repo/config/aio-v2/"aio-reap.{service,timer} "$rootfs/etc/systemd/system/"
+            install -Dm644 "$repo/config/aio-v2/aio-rails.conf" "$rootfs/usr/lib/tmpfiles.d/uconsole-aio.conf"
             install -m755 "$repo/scripts/sdr/"{aio-run,sdr-launch} \
                 "$repo/config/aio-v2/"{aio-rtc-fix,bt-set-address,bt-sco-hci} "$rootfs/usr/local/bin/"
             cat > "$rootfs/usr/local/bin/viking" <<'SCRIPT'
@@ -682,20 +690,12 @@ SCRIPT
 )
 
 patch_boot_config() (
-    local card=$1 tmp_dir="" tmp_cfg=""
+    local card=$1 tmp_dir=""
     trap '[[ -n ${tmp_dir:-} ]] && rm -rf -- "$tmp_dir"' EXIT
     tmp_dir=$(mktemp -d "$work_root/config.XXXXXX")
-    tmp_cfg="$tmp_dir/config.txt"
-    mcopy -o -i "$card@@1048576" ::config.txt "$tmp_cfg" < /dev/null
-    sed -i 's/^dtoverlay=clockworkpi-uconsole$/dtoverlay=clockworkpi-uconsole-cm4/' "$tmp_cfg"
-    if ! grep -Fxq 'dtoverlay=i2c-rtc,pcf85063a' "$tmp_cfg"; then
-        sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtparam=i2c_arm=on\ndtoverlay=i2c-rtc,pcf85063a' "$tmp_cfg"
-    fi
-    if ! grep -Fxq 'dtoverlay=spi1-1cs' "$tmp_cfg"; then
-        sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtoverlay=spi1-1cs' "$tmp_cfg"
-    fi
-    sed -i 's/^# gpio=11=op,dh$/gpio=11=op,dh/' "$tmp_cfg"
-    mcopy -o -i "$card@@1048576" "$tmp_cfg" ::config.txt < /dev/null
+    mcopy -o -i "$card@@1048576" ::config.txt ::cmdline.txt "$tmp_dir/" < /dev/null
+    python3 "$repo/scripts/images/configure-aio-boot" "$module" "$tmp_dir"
+    mcopy -o -i "$card@@1048576" "$tmp_dir/config.txt" "$tmp_dir/cmdline.txt" :: < /dev/null
 )
 
 run_guest() (
@@ -800,7 +800,7 @@ check_boot_partition() (
 package_image_output() (
     local profile=$1 card=$2
     local phase_start=$SECONDS
-    local image="uconsole-cm4-$profile.img"
+    local image="uconsole-$module-$profile.img"
     trap 'rm -f -- "$output/$image.part.$$" "$output/$image.zst.part.$$" "$output/$image.zst.sha256.part.$$"' EXIT
 
     sfdisk --verify "$card"
@@ -833,12 +833,12 @@ package_image_output() (
 build_desktop_profile() {
     local profile=$1
     local phase_start=$SECONDS
-    local card="$build/cm4-$profile.img"
-    local work_card="$work_root/cm4-$profile.work.img"
+    local card="$build/$module-$profile.img"
+    local work_card="$work_root/$module-$profile.work.img"
     if [[ $disposable == 1 ]]; then
-        mv "$build/cm4-core.img" "$work_card"
+        mv "$build/$module-core.img" "$work_card"
     else
-        cp --reflink=auto --sparse=always "$build/cm4-core.img" "$work_card"
+        cp --reflink=auto --sparse=always "$build/$module-core.img" "$work_card"
     fi
     run_guest "$profile" "$work_card"
     check_boot_partition "$work_card"
@@ -883,60 +883,63 @@ if (( need_vm )); then
     prepare_payload_template
 fi
 if (( need_base_build )); then
-    download "$base_url" "$build/cm4-base-$base_tag.img.zst"
-    download "$base_url.sha256" "$build/cm4-base-$base_tag.img.zst.sha256"
-    (cd "$build" && sha256sum -c <(awk -v f="cm4-base-$base_tag.img.zst" '{print $1 "  " f}' "cm4-base-$base_tag.img.zst.sha256"))
-    if [[ ! -s $build/cm4-base-$base_tag.img ]]; then
-        zstd -d --sparse "$build/cm4-base-$base_tag.img.zst" -o "$work_root/base.img"
-        mv "$work_root/base.img" "$build/cm4-base-$base_tag.img"
+    download "$base_url" "$build/$module-base-$base_tag.img.zst"
+    download "$base_url.sha256" "$build/$module-base-$base_tag.img.zst.sha256"
+    (cd "$build" && sha256sum -c <(awk -v f="$module-base-$base_tag.img.zst" '{print $1 "  " f}' "$module-base-$base_tag.img.zst.sha256"))
+    if [[ ! -s $build/$module-base-$base_tag.img ]]; then
+        zstd -d --sparse "$build/$module-base-$base_tag.img.zst" -o "$work_root/base.img"
+        mv "$work_root/base.img" "$build/$module-base-$base_tag.img"
     fi
 fi
 log_phase "host-prep" "$host_prep_start"
 
 if (( need_base_build )); then
     base_start=$SECONDS
-    mkdir -p "$build/firmware"
-    # The pinned upstream image starts its FAT partition at sector 2048.
-    rm -f "$build/firmware/config.txt"
-    mcopy -o -i "$build/cm4-base-$base_tag.img@@1048576" ::config.txt "$build/firmware/"
-    if [[ ! -s $build/firmware/bootcode.bin ]]; then
-        "$repo/scripts/fix-boot-firmware.sh" "$build/firmware"
+    if [[ $module == cm4 ]]; then
+        mkdir -p "$build/firmware"
+        rm -f "$build/firmware/config.txt"
+        mcopy -o -i "$build/$module-base-$base_tag.img@@1048576" ::config.txt "$build/firmware/"
+        if [[ ! -s $build/firmware/bootcode.bin ]]; then
+            "$repo/scripts/fix-boot-firmware.sh" --module cm4 "$build/firmware"
+        fi
     fi
     if [[ $disposable == 1 ]]; then
-        rm -f -- "$build/cm4-base-$base_tag.img.zst"
-        mv "$build/cm4-base-$base_tag.img" "$work_root/cm4-common.work.img"
+        rm -f -- "$build/$module-base-$base_tag.img.zst"
+        mv "$build/$module-base-$base_tag.img" "$work_root/$module-common.work.img"
     else
-        cp --reflink=auto --sparse=always "$build/cm4-base-$base_tag.img" "$work_root/cm4-common.work.img"
+        cp --reflink=auto --sparse=always "$build/$module-base-$base_tag.img" "$work_root/$module-common.work.img"
     fi
-    truncate -s "$image_size" "$work_root/cm4-common.work.img"
-    printf ', +\n' | sfdisk -N 2 --no-reread "$work_root/cm4-common.work.img"
-    mcopy -o -i "$work_root/cm4-common.work.img@@1048576" \
-        "$build/firmware/"*.elf "$build/firmware/"*.dat "$build/firmware/"*.bin ::
-    run_guest base "$work_root/cm4-common.work.img"
-    publish_checkpoint "$work_root/cm4-common.work.img" cm4-common "$base_key"
+    truncate -s "$image_size" "$work_root/$module-common.work.img"
+    printf ', +\n' | sfdisk -N 2 --no-reread "$work_root/$module-common.work.img"
+    if [[ $module == cm4 ]]; then
+        mcopy -o -i "$work_root/$module-common.work.img@@1048576" \
+            "$build/firmware/"*.elf "$build/firmware/"*.dat "$build/firmware/"*.bin ::
+    fi
+    run_guest base "$work_root/$module-common.work.img"
+    publish_checkpoint "$work_root/$module-common.work.img" "$module-common" "$base_key"
     log_phase "base" "$base_start"
 fi
 
 if (( need_core_build )); then
     core_start=$SECONDS
-    core_card="$work_root/cm4-core.work.img"
+    core_card="$work_root/$module-core.work.img"
     if [[ $disposable == 1 ]]; then
-        mv "$build/cm4-common.img" "$core_card"
+        mv "$build/$module-common.img" "$core_card"
     else
-        cp --reflink=auto --sparse=always "$build/cm4-common.img" "$core_card"
+        cp --reflink=auto --sparse=always "$build/$module-common.img" "$core_card"
     fi
     truncate -s "$image_size" "$core_card"
     printf ', +\n' | sfdisk -N 2 --no-reread "$core_card"
     patch_boot_config "$core_card"
     run_guest core "$core_card"
     check_boot_partition "$core_card"
-    publish_checkpoint "$core_card" cm4-core "$core_key"
+    publish_checkpoint "$core_card" "$module-core" "$core_key"
     log_phase "core" "$core_start"
 fi
 
 if (( want_core )); then
-    package_image_output core "$build/cm4-core.img"
-    if [[ $disposable == 1 ]]; then rm -f -- "$build/cm4-core.img"; fi
+    package_image_output core "$build/$module-core.img"
+    if [[ $disposable == 1 ]]; then rm -f -- "$build/$module-core.img"; fi
 fi
 
 if (( ${#desktop_profiles[@]} > 0 )); then

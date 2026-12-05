@@ -56,7 +56,7 @@ if [[ ! -x /usr/local/bin/aio-run ]]; then
     install -m644 "$payload/aio-v2/"{aio-rtc-fix,bt-set-address}.service /etc/systemd/system/
     install -Dm644 "$payload/aio-v2/gpsd" /etc/default/gpsd
     install -Dm644 "$payload/aio-v2/60-gpio.rules" /etc/udev/rules.d/60-gpio.rules
-    install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/user/
+    install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/system/
 fi
 if [[ ! ( -L /etc/systemd/system/sysinit.target.wants/aio-rtc-fix.service \
        && -e /etc/systemd/system/sysinit.target.wants/aio-rtc-fix.service \
@@ -75,21 +75,23 @@ test -s "$defaults"
     printf '%s\n' gpio uucp rtlsdr
 } | sort -u > "$defaults.new"
 mv "$defaults.new" "$defaults"
-if [[ ! ( -L /etc/systemd/user/timers.target.wants/aio-reap.timer \
-       && -e /etc/systemd/user/timers.target.wants/aio-reap.timer ) ]]; then
-    systemctl --global enable aio-reap.timer
-fi
+# One global reaper, including when no desktop user is logged in.
+install -m755 "$payload/sdr/aio-run" "$payload/sdr/sdr-launch" /usr/local/bin/
+install -Dm644 "$payload/aio-v2/aio-rails.conf" /usr/lib/tmpfiles.d/uconsole-aio.conf
+install -m644 "$payload/aio-v2"/aio-reap.{service,timer} /etc/systemd/system/
+systemctl --root=/ enable aio-reap.timer
+rm -f /etc/systemd/user/timers.target.wants/aio-reap.timer
+systemd-analyze --root=/ --man=no verify aio-reap.service aio-reap.timer
 
-for overlay in i2c-rtc spi1-1cs; do
-    test -s "/boot/overlays/$overlay.dtbo"
-done
-if ! grep -Fxq 'dtoverlay=i2c-rtc,pcf85063a' /boot/config.txt; then
-    sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtparam=i2c_arm=on\ndtoverlay=i2c-rtc,pcf85063a' /boot/config.txt
-fi
-if ! grep -Fxq 'dtoverlay=spi1-1cs' /boot/config.txt; then
-    sed -i '/^dtoverlay=clockworkpi-uconsole-cm4$/a\dtoverlay=spi1-1cs' /boot/config.txt
-fi
-sed -i 's/^# gpio=11=op,dh$/gpio=11=op,dh/' /boot/config.txt
+# Boot configuration is normalized once by configure-aio-boot. GPSD uses
+# the serial device documented for the selected compute module.
+case ${UCONSOLE_MODULE:-cm4} in
+    cm4) gps_device=/dev/ttyS0 ;;
+    cm5) gps_device=/dev/ttyAMA0 ;;
+    *) exit 2 ;;
+esac
+sed -i "s|^DEVICES=.*|DEVICES=\"$gps_device\"|" /etc/default/gpsd
+grep -Fxq "DEVICES=\"$gps_device\"" /etc/default/gpsd
 
 if ! pacman -Q python-pip python-setuptools python-wheel python-wxpython python-suds python-lark-parser libnotify >/dev/null 2>&1; then
     "${pacman_cmd[@]}" -S --needed --noconfirm --noprogressbar python-pip python-setuptools python-wheel \

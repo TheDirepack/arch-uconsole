@@ -1,0 +1,32 @@
+name: Configuration and package validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  configuration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y desktop-file-utils
+      - run: python3 scripts/test-boot-profiles.py
+      - name: Validate repository desktop entries
+        run: |
+          find config -name '*.desktop' -print0 | xargs -0 -r -n1 desktop-file-validate
+          desktop-file-validate scripts/images/rotate-panel.desktop
+  pkgbuild:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pacman -Syu --noconfirm --needed namcap
+      - run: namcap --list
+      - run: |
+          find scripts/sdr/pkgs -name PKGBUILD -print0 | xargs -0 -r bash scripts/lint-packages.sh

@@ -270,16 +270,20 @@ headers, then add `/usr/local/lib` and `/usr/local/lib/satdump/plugins` to
 ## 7. Automatic rail power and single-instance launchers
 
 [`scripts/sdr/aio-run`](../scripts/sdr/aio-run) reference-counts AIO V2 rails
-per user session (preserving rails that were already on) and powers them down on
-exit; [`scripts/sdr/sdr-launch`](../scripts/sdr/sdr-launch) prevents duplicate
+across local users and services (preserving rails that were already on) and
+restores them after the last application session exits; [`scripts/sdr/sdr-launch`](../scripts/sdr/sdr-launch) prevents duplicate
 launches before invoking `aio-run`. `aio-reap.timer` cleans up orphaned rails if
 an app is killed abruptly.
 
 ```bash
 sudo install -m755 scripts/sdr/aio-run scripts/sdr/sdr-launch /usr/local/bin/
-install -Dm644 config/aio-v2/aio-reap.service ~/.config/systemd/user/aio-reap.service
-install -Dm644 config/aio-v2/aio-reap.timer ~/.config/systemd/user/aio-reap.timer
-systemctl --user daemon-reload
-systemctl --user enable --now aio-reap.timer
+systemctl --user disable --now aio-reap.timer 2>/dev/null || true
+sudo install -Dm644 config/aio-v2/aio-rails.conf /usr/lib/tmpfiles.d/uconsole-aio.conf
+sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/uconsole-aio.conf
+sudo install -m644 config/aio-v2/aio-reap.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now aio-reap.timer
 sdr-launch sdrpp SDR -- sdrpp --autostart
 ```
+
+The shared runtime directory is restricted to root and the existing `gpio` group. GPIO readback confirms each transition; failed restoration remains pending for retry. App descendants in the same Linux session retain their rail lease even after the original launcher exits. Applications that deliberately create a separate session must manage their own hardware lifetime. Direct manual GPIO changes bypass the lease mechanism. The global reaper runs even without a desktop login.
