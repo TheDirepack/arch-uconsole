@@ -307,3 +307,5 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `UCONSOLE_FROZEN_SYNC` | Require existing repository databases; never refresh them during a build |
 | `UCONSOLE_DISPOSABLE_BUILD` | Consume checkpoints and prune package caches (one profile, disposable workspace only) |
 | `UCONSOLE_VM_ACCEL` | auto, tcg or kvm; auto selects accessible KVM on ARM64, otherwise TCG |
+
+Boot-configuration changes automatically qualify both CM4 and experimental CM5 using the same package bundle and independent Core/desktop image jobs. Ordinary PRs and release tags remain CM4-only. A manual workflow dispatch can select either module. Artifact names include the module; only pushed release tags publish the qualified CM4 image set. No CM5 hardware support is claimed by successful image provisioning.

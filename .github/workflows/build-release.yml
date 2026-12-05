@@ -1,4 +1,4 @@
-name: Build and publish CM4 images
+name: Build and publish uConsole images
 
 on:
   push:
@@ -16,9 +16,6 @@ on:
         options: [cm4, cm5]
         default: cm4
 
-env:
-  UCONSOLE_MODULE: ${{ inputs.module || 'cm4' }}
-
 permissions:
   contents: read
 
@@ -30,11 +27,28 @@ jobs:
   preflight:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
+    outputs:
+      modules: ${{ steps.modules.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Select compute modules to qualify
+        id: modules
+        env:
+          REQUESTED_MODULE: ${{ inputs.module || 'cm4' }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == pull_request ]] && [[ -n $(git diff --name-only "$PR_BASE" HEAD -- scripts/images/configure-aio-boot config/config.txt.reference config/aio-v2/aio-rtc-fix scripts/fix-boot-firmware.sh) ]]; then
+            echo 'matrix=["cm4","cm5"]' >> "$GITHUB_OUTPUT"
+          elif [[ "$REQUESTED_MODULE" == cm5 && "$EVENT" == workflow_dispatch ]]; then
+            echo 'matrix=["cm5"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix=["cm4"]' >> "$GITHUB_OUTPUT"
+          fi
       - name: Validate release target
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -186,10 +200,15 @@ jobs:
           bash ../scripts/lint-packages.sh extracted/host-packages/*.pkg.tar.zst
 
   core:
-    needs: [packages, package-lint]
+    needs: [preflight, packages, package-lint]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.preflight.outputs.modules) }}
     env:
+      UCONSOLE_MODULE: ${{ matrix.module }}
       UCONSOLE_DISPOSABLE_BUILD: '1'
       UCONSOLE_FROZEN_SYNC: '1'
     steps:
@@ -225,7 +244,7 @@ jobs:
           cp "$UCONSOLE_BUILD_DIR/$UCONSOLE_MODULE-core.key" "$UCONSOLE_IMAGE_DIR/$UCONSOLE_MODULE-core.key"
       - uses: actions/upload-artifact@v4
         with:
-          name: image-core
+          name: image-${{ matrix.module }}-core
           path: ${{ env.UCONSOLE_IMAGE_DIR }}/
           compression-level: 0
           if-no-files-found: error
@@ -233,20 +252,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: logs-core
+          name: logs-${{ matrix.module }}-core
           path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
           if-no-files-found: ignore
           retention-days: 14
 
   desktops:
-    needs: core
+    needs: [preflight, core]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
+        module: ${{ fromJSON(needs.preflight.outputs.modules) }}
         profile: [plasma-bigscreen, niri-dux]
     env:
+      UCONSOLE_MODULE: ${{ matrix.module }}
       UCONSOLE_DISPOSABLE_BUILD: '1'
       UCONSOLE_FROZEN_SYNC: '1'
       PROFILE: ${{ matrix.profile }}
@@ -261,7 +282,7 @@ jobs:
       - run: bash scripts/install-ci-dependencies.sh image
       - uses: actions/download-artifact@v4
         with:
-          name: image-core
+          name: image-${{ matrix.module }}-core
           path: ${{ runner.temp }}/core-download
       - uses: actions/download-artifact@v4
         with:
@@ -281,7 +302,7 @@ jobs:
         run: bash scripts/build-desktop-images.sh --reuse-core --no-raw "$PROFILE"
       - uses: actions/upload-artifact@v4
         with:
-          name: image-${{ matrix.profile }}
+          name: image-${{ matrix.module }}-${{ matrix.profile }}
           path: ${{ env.UCONSOLE_IMAGE_DIR }}/
           compression-level: 0
           if-no-files-found: error
@@ -289,13 +310,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: logs-${{ matrix.profile }}
+          name: logs-${{ matrix.module }}-${{ matrix.profile }}
           path: ${{ env.UCONSOLE_BUILD_DIR }}/*.log
           if-no-files-found: ignore
           retention-days: 14
 
   release:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && github.event_name == 'push'
     needs: [core, desktops]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
@@ -325,7 +346,7 @@ jobs:
           # Download, verify and upload one profile at a time.
           for profile in core plasma-bigscreen niri-dux; do
             work=$(mktemp -d "$RUNNER_TEMP/release-$profile.XXXXXX")
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-$profile" --dir "$work/images"
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-cm4-$profile" --dir "$work/images"
             bash scripts/prepare-release-assets.sh "$work/images" "$work/assets" "$profile"
             gh release upload "$TAG" "$work/assets/"* --repo "$GITHUB_REPOSITORY"
             rm -rf -- "$work"

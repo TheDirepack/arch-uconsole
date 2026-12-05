@@ -30,6 +30,10 @@ class BootProfiles(unittest.TestCase):
         broken = reference.replace("[cm5]", "[pi5]")
         with self.assertRaises(ValueError):
             boot.configure(broken, "cm5")
+        duplicate = reference.replace("kernel=vmlinuz-linux-uconsole-cm5-git",
+                                      "kernel=vmlinuz-linux-uconsole-cm5-git\nkernel=wrong")
+        with self.assertRaises(ValueError):
+            boot.configure(duplicate, "cm5")
 
     def test_cmdline_and_files(self):
         reference = (ROOT / "config/config.txt.reference").read_text()
@@ -44,6 +48,30 @@ class BootProfiles(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, success, result.stderr)
             self.assertEqual((root / "cmdline.txt").read_text(),
                              "root=LABEL=alarm-root console=tty1 rw\n")
+
+    def test_module_specific_artifacts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "overlays").mkdir()
+            for name in ("overlays/dwc2.dtbo", "overlays/i2c-rtc.dtbo", "overlays/spi1-1cs.dtbo"):
+                (root / name).write_bytes(b"fixture")
+            for module, artifacts in (
+                ("cm4", ("start4.elf", "fixup4.dat", "bootcode.bin", "bcm2711-rpi-cm4.dtb",
+                         "overlays/vc4-kms-v3d-pi4.dtbo", "overlays/audremap.dtbo")),
+                ("cm5", ("bcm2712-rpi-cm5-cm5io.dtb",
+                         "overlays/vc4-kms-v3d-pi5.dtbo", "overlays/audremap-pi5.dtbo")),
+            ):
+                names = (*artifacts, f"vmlinuz-linux-uconsole-{module}-git",
+                         f"initramfs-linux-uconsole-{module}-git.img",
+                         f"overlays/clockworkpi-uconsole-{module}.dtbo")
+                with self.assertRaises(ValueError):
+                    boot.check_files(root, module)
+                for name in names:
+                    (root / name).write_bytes(b"fixture")
+                boot.check_files(root, module)
+                (root / names[-1]).unlink()
+                with self.assertRaises(ValueError):
+                    boot.check_files(root, module)
 
     def test_cm5_repair_refused(self):
         with tempfile.TemporaryDirectory() as folder:

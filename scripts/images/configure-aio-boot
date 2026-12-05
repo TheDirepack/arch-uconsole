@@ -24,10 +24,11 @@ def configure(text, module):
     block = lines[start:end]
     expected_kernel = f"kernel=vmlinuz-linux-uconsole-{module}-git"
     expected_initramfs = f"initramfs initramfs-linux-uconsole-{module}-git.img followkernel"
-    if expected_kernel not in [line.strip() for line in block]:
-        raise ValueError(f"missing {expected_kernel}")
-    if expected_initramfs not in [line.strip() for line in block]:
-        raise ValueError(f"missing {expected_initramfs}")
+    directives = [line.strip() for line in block]
+    if [line for line in directives if line.startswith("kernel=")] != [expected_kernel]:
+        raise ValueError(f"expected one {expected_kernel}")
+    if [line for line in directives if line.startswith("initramfs ")] != [expected_initramfs]:
+        raise ValueError(f"expected one {expected_initramfs}")
     output = []
     overlay_found = False
     for line in block:
@@ -65,9 +66,12 @@ def check_files(boot, module):
                 f"overlays/clockworkpi-uconsole-{module}.dtbo",
                 "overlays/i2c-rtc.dtbo", "overlays/spi1-1cs.dtbo"]
     if module == "cm4":
-        required.extend(("start4.elf", "bootcode.bin"))
+        required.extend(("start4.elf", "fixup4.dat", "bootcode.bin", "bcm2711-rpi-cm4.dtb"))
     else:
         required.append("bcm2712-rpi-cm5-cm5io.dtb")
+    required.extend((f"overlays/vc4-kms-v3d-pi{'4' if module == 'cm4' else '5'}.dtbo",
+                     "overlays/dwc2.dtbo",
+                     f"overlays/audremap{'-pi5' if module == 'cm5' else ''}.dtbo"))
     for name in required:
         path = boot / name
         if not path.is_file() or not path.stat().st_size:
