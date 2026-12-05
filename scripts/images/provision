@@ -3,6 +3,10 @@ set -eu
 
 payload=/run/image-build
 profile=$(cat "$payload/profile")
+module=$(cat "$payload/module")
+case $module in cm4|cm5) ;; *) exit 2 ;; esac
+kernel_pkg="linux-uconsole-$module-git"
+export UCONSOLE_MODULE="$module"
 t0=$SECONDS
 step_log() { printf '[provision +%ds] %s\n' $((SECONDS - t0)) "$1"; }
 # Preserve the target's resolver configuration while using QEMU user networking.
@@ -39,9 +43,7 @@ fi
 if [[ $profile == base ]]; then
     step_log "base: resize2fs & pre-rootfs"
     resize2fs /dev/vda2
-    if [[ -d "$payload/firmware" ]]; then
-        install -m 0644 "$payload"/firmware/*.elf "$payload"/firmware/*.dat "$payload"/firmware/*.bin /boot/
-    else
+    if [[ $module == cm4 ]]; then
         test -s /boot/start4.elf
         test -s /boot/bootcode.bin
     fi
@@ -85,15 +87,11 @@ MIRRORS
     fi
     "${pacman_cmd[@]}" "$keyring_op" --needed --noconfirm --noprogressbar archlinuxarm-keyring
     pacman-key --populate archlinuxarm
-    "${pacman_cmd[@]}" -Su --needed --noconfirm --noprogressbar linux-uconsole-cm4-git linux-firmware \
+    "${pacman_cmd[@]}" -Su --needed --noconfirm --noprogressbar "$kernel_pkg" linux-firmware \
         pipewire pipewire-pulse wireplumber zram-generator keyd sudo
-    if [[ -f /boot/overlays/clockworkpi-uconsole-cm4.dtbo ]]; then
-        sed -i 's/^dtoverlay=clockworkpi-uconsole$/dtoverlay=clockworkpi-uconsole-cm4/' /boot/config.txt
-    fi
-    kernel=$(sed -n '/^\[cm4\]/,/^\[cm5\]/s/^kernel=//p' /boot/config.txt)
-    overlay=$(sed -n 's/^dtoverlay=\(clockworkpi-uconsole[^,]*\)$/\1/p' /boot/config.txt | head -1)
-    test -s "/boot/$kernel"
-    test -s "/boot/overlays/$overlay.dtbo"
+    python /run/image-build/configure-aio-boot "$module" /boot
+    test -s "/boot/vmlinuz-$kernel_pkg"
+    test -s "/boot/overlays/clockworkpi-uconsole-$module.dtbo"
     step_log "base: rootfs overlay & system config"
     if [[ -d "$payload/stage/rootfs" ]]; then
         cp -a --no-preserve=ownership "$payload/stage/rootfs/." /
@@ -183,9 +181,9 @@ elif [[ $profile == core ]]; then
     step_log "core: install-sdr"
     "$payload/install-sdr" /var/cache/pacman/pkg/uconsole-sdr
     step_log "core: mkinitcpio"
-    initramfs=/boot/initramfs-linux-uconsole-cm4-git.img
-    if [[ ! -s $initramfs || ! $initramfs -nt /boot/vmlinuz-linux-uconsole-cm4-git ]]; then
-        mkinitcpio -p linux-uconsole-cm4-git
+    initramfs="/boot/initramfs-$kernel_pkg.img"
+    if [[ ! -s $initramfs || ! $initramfs -nt /boot/vmlinuz-$kernel_pkg ]]; then
+        mkinitcpio -p "$kernel_pkg"
     fi
     test -s "$initramfs"
     if [[ ! -s /etc/chrony.conf ]]; then
@@ -268,6 +266,8 @@ if [[ $profile != base ]]; then
     # All profiles are fresh images. Desktop package hooks must not
     # silently prefill the native first-boot regional prompts.
     rm -f /etc/locale.conf /etc/localtime /etc/hostname
+    python /run/image-build/configure-aio-boot "$module" /boot --check --verify-files
+    printf '%s\n' "$module" > /etc/uconsole-compute-module
     pacman -Q > /etc/uconsole-image-packages.txt
     if [[ ! -s /etc/uconsole-image-profile ]] || [[ $(< /etc/uconsole-image-profile) != "$profile" ]]; then
         printf '%s\n' "$profile" > /etc/uconsole-image-profile

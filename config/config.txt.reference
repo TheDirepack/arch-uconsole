@@ -47,6 +47,12 @@ dtparam=pciex1=off
 # On CM5 this is usually unnecessary
 enable_uart=0
 
+# AIO V2 CM5 GPS, external RTC and LoRa.
+dtparam=uart0
+dtparam=rtc=off
+dtoverlay=i2c-rtc,pcf85063a,i2c_csi_dsi0
+dtoverlay=spi1-1cs
+
 # USB port current limit increase for Pi 5 / CM5
 usb_max_current_enable=1
 

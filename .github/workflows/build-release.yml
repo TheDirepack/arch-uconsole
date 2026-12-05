@@ -9,6 +9,15 @@ on:
       - 'config/**'
       - '.github/workflows/build-release.yml'
   workflow_dispatch:
+    inputs:
+      module:
+        description: Compute module (CM5 experimental)
+        type: choice
+        options: [cm4, cm5]
+        default: cm4
+
+env:
+  UCONSOLE_MODULE: ${{ inputs.module || 'cm4' }}
 
 permissions:
   contents: read
@@ -155,8 +164,28 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  core:
+  package-lint:
     needs: packages
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-bundle
+          path: bundle-download
+      - name: Validate package archives with namcap
+        run: |
+          pacman -Syu --noconfirm --needed namcap
+          cd bundle-download
+          sha256sum -c package-bundle.tar.sha256
+          mkdir extracted
+          tar -xf package-bundle.tar -C extracted
+          bash ../scripts/lint-packages.sh extracted/host-packages/*.pkg.tar.zst
+
+  core:
+    needs: [packages, package-lint]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 360
     env:
@@ -192,7 +221,7 @@ jobs:
       - name: Build shared Core
         run: |
           bash scripts/build-desktop-images.sh --no-raw core
-          cp "$UCONSOLE_BUILD_DIR/cm4-core.key" "$UCONSOLE_IMAGE_DIR/cm4-core.key"
+          cp "$UCONSOLE_BUILD_DIR/$UCONSOLE_MODULE-core.key" "$UCONSOLE_IMAGE_DIR/$UCONSOLE_MODULE-core.key"
       - uses: actions/upload-artifact@v4
         with:
           name: image-core
@@ -242,10 +271,10 @@ jobs:
           set -euo pipefail
           (cd "$UCONSOLE_BUILD_DIR/downloads/pacman-sync" && sha256sum -c SHA256SUMS)
           cd "$RUNNER_TEMP/core-download"
-          sha256sum -c uconsole-cm4-core.img.zst.sha256
-          zstd -d --sparse uconsole-cm4-core.img.zst -o "$UCONSOLE_BUILD_DIR/cm4-core.img"
-          cp cm4-core.key "$UCONSOLE_BUILD_DIR/cm4-core.key"
-          rm -f uconsole-cm4-core.img.zst
+          sha256sum -c "uconsole-$UCONSOLE_MODULE-core.img.zst.sha256"
+          zstd -d --sparse "uconsole-$UCONSOLE_MODULE-core.img.zst" -o "$UCONSOLE_BUILD_DIR/$UCONSOLE_MODULE-core.img"
+          cp "$UCONSOLE_MODULE-core.key" "$UCONSOLE_BUILD_DIR/$UCONSOLE_MODULE-core.key"
+          rm -f "uconsole-$UCONSOLE_MODULE-core.img.zst"
           df -h "$UCONSOLE_BUILD_DIR"
       - name: Build desktop profile
         run: bash scripts/build-desktop-images.sh --reuse-core --no-raw "$PROFILE"

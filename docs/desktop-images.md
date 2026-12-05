@@ -172,7 +172,7 @@ a Linux host:
 ./scripts/build-desktop-images.sh [OPTIONS] [core|plasma-bigscreen|niri-dux ...]
 ```
 
-When no profile is given, it builds all three (`core`, `plasma-bigscreen`,
+For an experimental CM5 build, set `UCONSOLE_MODULE=cm5` (default `cm4`). The upstream base image, kernel, boot configuration, checkpoints and output names are selected explicitly; CM5 images are not yet hardware-qualified. Use separate build directories for independent repository snapshots. When no profile is given, it builds all three (`core`, `plasma-bigscreen`,
 `niri-dux`). Allow at least **60 GB** of free space for all three profiles.
 Built images and `.sha256` files go to `images/`, while logs, downloads, and
 reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
@@ -295,6 +295,7 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `UCONSOLE_BUILD_DIR` | Intermediate/checkpoint directory (default: `.image-build`) |
 | `UCONSOLE_IMAGE_DIR` | Output image directory (default: `images`) |
 | `UCONSOLE_IMAGE_SIZE` | Target disk image size (default: `28G`) |
+| `UCONSOLE_MODULE` | `cm4` (default) or experimental `cm5`; module-specific checkpoints and outputs |
 | `UCONSOLE_VM_CPUS` | Override adaptive QEMU vCPU count (`min(host_cpus, 4)`) |
 | `UCONSOLE_VM_MEMORY` | Override adaptive QEMU RAM in MiB (`clamp(host_mem / 4, 2048, 4096)`) |
 | `UCONSOLE_VM_TIMEOUT` | QEMU guest timeout (default: `240m`) |

@@ -1,15 +1,23 @@
 #!/bin/sh
-# AIO V2 PCF85063A: the driver can probe before the chip answers ("RTC chip is
-# not present", -EREMOTEIO). Retry the bind, then load the system clock from it.
-# Install to /usr/local/bin/aio-rtc-fix (mode 755).
-if [ ! -e /dev/rtc0 ] && [ -d /sys/bus/i2c/drivers/rtc-pcf85063 ]; then
-  for i in 1 2 3 4 5; do
-    echo 1-0051 > /sys/bus/i2c/drivers/rtc-pcf85063/bind 2>/dev/null
-    [ -e /dev/rtc0 ] && break
-    sleep 1
+# Retry the external PCF85063A without assuming an I2C bus or RTC index.
+# CM5 remaps I2C; never load the internal RTC by accident.
+for i in 1 2 3 4 5; do
+  for rtc in /sys/class/rtc/rtc*; do
+    [ -r "$rtc/name" ] || continue
+    case "$(cat "$rtc/name")" in
+      *pcf85063*)
+        hwclock -s --rtc="/dev/${rtc##*/}" || true
+        exit 0 ;;
+    esac
   done
-fi
-if [ -e /dev/rtc0 ]; then
-  hwclock -s --rtc=/dev/rtc0 || true
-fi
+  for dev in /sys/bus/i2c/devices/*-0051; do
+    [ -r "$dev/of_node/compatible" ] || continue
+    if tr '\000' '\n' < "$dev/of_node/compatible" | grep -q 'pcf85063'; then
+      if [ ! -L "$dev/driver" ] && [ -w /sys/bus/i2c/drivers/rtc-pcf85063/bind ]; then
+        printf '%s\n' "${dev##*/}" > /sys/bus/i2c/drivers/rtc-pcf85063/bind 2>/dev/null || true
+      fi
+    fi
+  done
+  sleep 1
+done
 exit 0
