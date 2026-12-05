@@ -18,5 +18,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Validate shell scripts and PKGBUILD syntax
         run: bash scripts/validate-shell.sh
+      - name: Test checkpoint planning and invalidation
+        run: bash scripts/test-image-checkpoints.sh
       - name: Test first-boot setup flow
         run: sudo bash scripts/test-first-boot.sh
