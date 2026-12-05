@@ -146,6 +146,20 @@ fi
 
 "$payload/install-satdump"
 
+# Keep the upstream SatDump entry for offline processing and external radios.
+# A distinct AIO entry explicitly opts in to powering the internal RTL-SDR.
+# The native icon is shipped under /usr/share/satdump by both installation paths.
+test -s /usr/share/satdump/icon.png
+sed -i -E 's|^Exec=.*|Exec=/usr/local/bin/satdump-ui|; s|^Icon=.*|Icon=/usr/share/satdump/icon.png|; s|^Categories=.*|Categories=Science;HamRadio;|; s|^Keywords=.*|Keywords=Satellite;SDR;|' \
+    /usr/local/share/applications/satdump.desktop
+# Dire Wolf's upstream launcher looks only in the current directory or home.
+# Keep its desktop ID and terminal behavior, but supply the installed config
+# as a fallback when the user has not selected a configuration.
+install -m755 "$payload/sdr/uconsole-direwolf" /usr/local/bin/uconsole-direwolf
+test -s /usr/share/applications/direwolf.desktop
+sed -E 's|^Exec=.*|Exec=/usr/local/bin/uconsole-direwolf|; s|^Categories=.*|Categories=AudioVideo;HamRadio;|' \
+    /usr/share/applications/direwolf.desktop > /usr/local/share/applications/direwolf.desktop
+
 if [[ ! -s /usr/local/share/applications/uconsole-gqrx-aio.desktop ]]; then
     cat > /usr/local/share/applications/uconsole-gqrx-aio.desktop <<'DESKTOP'
 [Desktop Entry]

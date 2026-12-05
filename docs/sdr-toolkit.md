@@ -4,14 +4,18 @@ A software-defined radio and GPS toolkit for the uConsole, tuned for a 4 GB
 CM4 and paired with the AIO V2 expansion board (see [AIO V2 setup](aio-v2.md)).
 
 > [!NOTE]
-> The CM4 Core, Plasma Bigscreen, and Niri + Dux images preinstall everything
+> CM4 and hardware-unverified CM5 Core, Plasma Bigscreen, and Niri + Dux images preinstall everything
 > below: all Arch ARM packages from [`scripts/images/sdr-packages.txt`](../scripts/images/sdr-packages.txt),
 > the custom aarch64 builds from [`scripts/sdr/pkgs/`](../scripts/sdr/pkgs),
 > Python tools (`meshtastic`, `pygpsclient`, `chirp`) in `/opt/uconsole-sdr/python`
 > (symlinked into `/usr/local/bin/`), SatDump in `/opt/uconsole-satdump` (with
 > `/usr/local/bin/{satdump,satdump-ui,satdump_sdr_server}`), and the AIO V2
-> rail-switching desktop launchers (`Gqrx (AIO V2)`, `SDR++ (AIO V2)`, and
-> `Mepo (AIO V2 GPS)`).
+> rail-switching desktop launchers (`Gqrx (AIO V2)`, `SDR++ (AIO V2)`,
+> `SatDump (AIO V2)`, and `Mepo (AIO V2 GPS)`).
+
+### Radio and satellite launchers
+
+Use the explicitly marked AIO launchers for the built-in radio/GPS. Ordinary SatDump is for offline decoding and external receivers, without acquiring an internal rail. Gpredict is a tracking application and does not acquire rails. CHIRP and PyGPSClient retain external-device access; Dire Wolf uses the native terminal launcher and the user's configuration if present, otherwise the packaged configuration at `/etc/direwolf/direwolf.conf`. Configure the audio and radio settings before use. No radio service is automatically started by a launcher check. Image provisioning verifies installed launcher syntax and executable paths in Core and both desktops.
 
 ---
 

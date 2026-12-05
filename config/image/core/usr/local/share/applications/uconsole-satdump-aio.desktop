@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SatDump (AIO V2)
+Comment=Satellite decoder with the internal AIO RTL-SDR powered
+Exec=/usr/local/bin/sdr-launch satdump-ui SDR -- /usr/local/bin/satdump-ui
+Icon=/usr/share/satdump/icon.png
+Terminal=false
+Categories=Science;HamRadio;

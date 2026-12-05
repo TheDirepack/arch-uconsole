@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep upstream config precedence, with the installed sample as fallback.
+if [ -f ./direwolf.conf ] || [ -f "${HOME:-/nonexistent}/direwolf.conf" ]; then
+    exec /usr/bin/direwolf "$@"
+fi
+exec /usr/bin/direwolf -c /etc/direwolf/direwolf.conf "$@"
