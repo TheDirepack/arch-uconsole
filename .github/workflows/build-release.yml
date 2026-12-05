@@ -178,6 +178,7 @@ jobs:
       - name: Validate package archives with namcap
         run: |
           pacman -Syu --noconfirm --needed namcap
+          namcap --list
           cd bundle-download
           sha256sum -c package-bundle.tar.sha256
           mkdir extracted

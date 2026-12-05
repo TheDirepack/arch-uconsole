@@ -27,5 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pacman -Syu --noconfirm --needed namcap
+      - run: namcap --list
       - run: |
           find scripts/sdr/pkgs -name PKGBUILD -print0 | xargs -0 -r bash scripts/lint-packages.sh

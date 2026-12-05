@@ -89,7 +89,6 @@ MIRRORS
     pacman-key --populate archlinuxarm
     "${pacman_cmd[@]}" -Su --needed --noconfirm --noprogressbar "$kernel_pkg" linux-firmware \
         pipewire pipewire-pulse wireplumber zram-generator keyd sudo
-    python /run/image-build/configure-aio-boot "$module" /boot
     test -s "/boot/vmlinuz-$kernel_pkg"
     test -s "/boot/overlays/clockworkpi-uconsole-$module.dtbo"
     step_log "base: rootfs overlay & system config"

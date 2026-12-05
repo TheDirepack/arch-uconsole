@@ -8,11 +8,11 @@ status=0
 for file in "$@"; do
     test -f "$file"
     if [[ ${file##*/} == PKGBUILD ]]; then
-        rules=arrays,badbackups,capsnames,checksums,invalidstartdir,url
+        args=()
     else
-        rules=capsnamespkg,fileownership,permissions
+        args=(-r fileownership,permissions)
     fi
-    output=$(namcap -r "$rules" "$file" 2>&1) || status=1
+    output=$(namcap "${args[@]}" "$file" 2>&1) || status=1
     printf '%s\n' "$output"
     if grep -Eq '(^|[[:space:]])E:' <<< "$output"; then status=1; fi
 done
