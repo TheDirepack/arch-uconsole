@@ -208,10 +208,13 @@ Jobs and their artifact dependencies:
 
 1. **Packages:** snapshot pacman databases, build the custom ARM64 packages,
    Mepo, the glycin helper and Python wheels; archive and checksum the bundle.
+   CI reuses a verified cached bundle only for identical recipe, toolchain and
+   repository snapshot inputs. A bounded 1 GiB compiler cache helps when
+   the snapshot changes. No cross-run raw image caching.
 2. **Core:** verify the bundle and database snapshot, assemble one Core
    image and upload the compressed image/checksum.
 3. **Desktops (parallel matrix):** verify and sparsely decompress the same
-   Core artifact; independently install the Plasma or Niri profile using
+   Core artifact and input key; independently install the Plasma or Niri profile using
    the same database snapshot. Ordinary repository packages are downloaded
    on demand for the relevant stage; missing snapshot packages fail rather
    than silently switching to a newer ABI.
@@ -222,7 +225,12 @@ Jobs and their artifact dependencies:
 The CI jobs use disposable build directories: base, common and Core raw
 checkpoints are consumed instead of copied, downloaded package archives
 are pruned after staging, and raw images are removed after compression.
-The existing local checkpoint/reuse behavior is unchanged by default.
+Local Base/Core checkpoints carry input keys. Core is tied to the cached
+repository snapshot; a reused Core freezes that snapshot for desktop builds.
+Missing or stale keys rebuild automatically unless explicit --reuse-core
+requests reuse of a stale existing image, which fails with a rebuild hint.
+--rebuild-base also rebuilds Core. Failed work images are isolated in the
+temporary workspace rather than replacing completed checkpoints.
 Actual standard-runner disk usage still needs to be measured; the affected phase must be optimized further if it exhausts available disk. Native
 ARM64 builds use the existing isolated QEMU provisioning path, choosing
 KVM when accessible and otherwise TCG. No nested virtualization is assumed.
@@ -263,7 +271,7 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
    adaptive vCPUs (`min(host_cpus, 4)`), and RAM (`clamp(host_mem / 4, 2048, 4096)` MiB)
    to run offline `pacman`, `mkinitcpio`, and final session configuration.
 5. **Checkpoints & pipelined output:** reuses `.image-build/cm4-common.img` and
-   `.image-build/cm4-core.img` when present, and writes `.img.zst` +
+   `.image-build/cm4-core.img` when inputs match, and writes `.img.zst` +
    `.img.zst.sha256` in a single `zstd | tee | sha256sum` pass.
 
 ### CLI options
@@ -273,7 +281,7 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `--host-only`, `--stage-only` | Run host staging (`prepare_host_stage` + `e2fsck -fn`) only; do not boot QEMU or write `images/` |
 | `--dry-run` | Print resolved profiles, checkpoint hit/miss plan, adaptive VM sizing, parallel mode, and compression mode without locking or downloading |
 | `--parallel` | Build `plasma-bigscreen` and `niri-dux` concurrently once `cm4-core.img` is ready (requires host prefetch active) |
-| `--reuse-core` | Reuse existing `.image-build/cm4-core.img` if present instead of rebuilding Core |
+| `--reuse-core` | Reuse a matching Core checkpoint; reject an existing checkpoint with stale/missing input key or changed snapshot |
 | `--rebuild-base` | Force rebuilding `.image-build/cm4-common.img` |
 | `--rebuild-core` | Force rebuilding `.image-build/cm4-core.img` |
 | `--fast-compress` | Pass `-1` to `zstd` for faster compression |
@@ -314,4 +322,4 @@ Left Alt is mapped to Super/Meta by keyd; Right Alt remains available. Both desk
 | Super+Shift+M | Mepo (AIO V2 GPS) | Mepo (AIO V2 GPS) |
 | Super+Shift+P | PyGPSClient | PyGPSClient |
 
-Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and seeds only missing terminal/browser/file-manager shortcuts in `/etc/skel` for newly created accounts. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for shared rail ownership and cleanup improvements. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.
+Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and uses the existing KDE Dolphin shortcut, preserves Konsole's Ctrl+Alt+T while adding Super+Return, and registers Firefox through KDE's native global-accelerator desktop-file directory. User settings remain overridable; new accounts inherit the shortcut template in `/etc/skel`. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for shared rail ownership and cleanup improvements. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.

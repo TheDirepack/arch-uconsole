@@ -77,13 +77,15 @@ stamp="$wheelhouse/.ready"
 chirp_assets="$dl/chirp-assets"
 chirp_tar="$dl/chirp-${chirp_version}.tar.gz"
 
-expected_stamp=$(printf 'pyver=%s\nchirp_version=%s\n' "$pyver" "$chirp_version")
+expected_stamp=$(printf 'pyver=%s\nchirp_version=%s\nrecipe=%s\n' "$pyver" "$chirp_version" "$(sha256sum "$repo/scripts/images/host-build-wheels" | cut -d ' ' -f1)")
 
 wheelhouse_ready() {
     [[ ${UCONSOLE_FORCE_HOST_WHEELS:-0} != 1 ]] || return 1
     [[ -f $stamp ]] || return 1
     [[ $(<"$stamp") == "$expected_stamp" ]] || return 1
     [[ -s "$chirp_assets/chirp.png" && -s "$chirp_assets/chirp.desktop" ]] || return 1
+    [[ -s "$wheelhouse/.sha256" ]] || return 1
+    (cd "$wheelhouse" && sha256sum -c .sha256 >/dev/null) || return 1
 
     local prefix
     shopt -s nullglob
@@ -182,7 +184,8 @@ if missing:
     raise RuntimeError(f"Missing required built wheels: {', '.join(missing)}")
 PY
 
-    # Atomically publish wheels and .ready stamp into shared wheelhouse.
+    # Publish the manifest and ready marker only after copying the wheels.
+    rm -f -- "$stamp"
     declare -A wanted_wheels=()
     shopt -s nullglob
     for whl in "$work/wheels/"*.whl; do
@@ -201,6 +204,7 @@ PY
     done
     shopt -u nullglob
 
+    (cd "$wheelhouse" && sha256sum ./*.whl > .sha256)
     stamp_tmp="$stamp.part.$$.$RANDOM"
     printf '%s\n' "$expected_stamp" > "$stamp_tmp"
     chmod 0644 "$stamp_tmp"

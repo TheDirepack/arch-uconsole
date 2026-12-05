@@ -81,19 +81,29 @@ PORTALS
         systemctl --root=/ enable cups.socket
     fi
 elif [[ $profile == plasma ]]; then
-    # New accounts copy the native per-user shortcut defaults from /etc/skel.
+    # Dolphin already supplies Meta+E. Preserve Konsole's native Ctrl+Alt+T
+    # and add the common terminal binding for newly created users.
     install -d -m755 /etc/skel/.config
     shortcuts=/etc/skel/.config/kglobalshortcutsrc
-    while read -r desktop shortcut; do
-        current=$(kreadconfig6 --file "$shortcuts" --group services --group "$desktop" --key _launch --default __unset__)
-        if [[ $current == __unset__ ]]; then
-            kwriteconfig6 --file "$shortcuts" --group services --group "$desktop" --key _launch "$shortcut"
-        fi
-    done <<'SHORTCUTS'
-org.kde.konsole.desktop Meta+Return
-firefox.desktop Meta+B
-org.kde.dolphin.desktop Meta+E
-SHORTCUTS
+    current=$(kreadconfig6 --file "$shortcuts" --group services \
+        --group org.kde.konsole.desktop --key _launch --default __unset__)
+    if [[ $current == __unset__ ]]; then
+        kwriteconfig6 --file "$shortcuts" --group services \
+            --group org.kde.konsole.desktop --key _launch $'Ctrl+Alt+T\tMeta+Return'
+    fi
+    # KGlobalAccel discovers user-selected apps in kglobalaccel/, not merely
+    # from kglobalshortcutsrc. Firefox has no built-in KDE launch shortcut.
+    # Register its real packaged desktop entry without duplicating menu entries.
+    test -s /usr/share/applications/firefox.desktop
+    install -d -m755 /etc/skel/.local/share/kglobalaccel
+    ln -sfn /usr/share/applications/firefox.desktop \
+        /etc/skel/.local/share/kglobalaccel/firefox.desktop
+    current=$(kreadconfig6 --file "$shortcuts" --group services \
+        --group firefox.desktop --key _launch --default __unset__)
+    if [[ $current == __unset__ ]]; then
+        kwriteconfig6 --file "$shortcuts" --group services \
+            --group firefox.desktop --key _launch Meta+B
+    fi
     chmod 0644 "$shortcuts"
     if [[ ! ( -L /etc/systemd/system/sockets.target.wants/cups.socket \
            && -e /etc/systemd/system/sockets.target.wants/cups.socket ) ]]; then

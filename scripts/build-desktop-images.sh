@@ -30,7 +30,7 @@ Options:
                     and compression mode, then print the plan and exit.
   --parallel        Build desktop profiles (plasma-bigscreen, niri-dux)
                     concurrently after cm4-core.img is ready.
-  --reuse-core      Reuse existing cm4-core.img if present (skip Core rebuild).
+  --reuse-core      Reuse matching cm4-core.img; reject an existing stale checkpoint.
   --rebuild-base    Force rebuilding the cm4-common.img base checkpoint.
   --rebuild-core    Force rebuilding the cm4-core.img core checkpoint.
   --fast-compress   Pass -1 to zstd for faster compression.
@@ -116,8 +116,12 @@ while (( $# > 0 )); do
     shift
 done
 
-if (( reuse_core && rebuild_core )); then
-    printf 'Cannot combine --reuse-core and --rebuild-core\n' >&2
+if (( reuse_core && (rebuild_core || rebuild_base) )); then
+    printf 'Cannot combine --reuse-core with a forced base/Core rebuild\n' >&2
+    exit 2
+fi
+if (( no_raw && no_compress )); then
+    printf 'Cannot disable both output formats\n' >&2
     exit 2
 fi
 
@@ -157,32 +161,39 @@ if [[ $disposable == 1 ]] && (( host_only || parallel_desktops || ${#profiles[@]
     exit 2
 fi
 
-base_exists=0
-if [[ -s $build/cm4-common.img ]]; then
-    base_exists=1
-fi
-core_exists=0
-if [[ -s $build/cm4-core.img ]]; then
-    core_exists=1
-fi
-
-need_core_build=0
-if (( rebuild_core )); then
-    need_core_build=1
-elif (( reuse_core )); then
-    if (( ! core_exists )); then
+# Dry runs and actual builds use identical checkpoint planning.
+plan_checkpoints() {
+    base_key=$("$repo/scripts/images/checkpoint-key" "$repo" "$build" base "$image_size" "$base_tag")
+    core_key=$("$repo/scripts/images/checkpoint-key" "$repo" "$build" core "$image_size" "$base_tag") || core_key=
+    base_exists=0
+    core_exists=0
+    if [[ -s "$build/cm4-common.img" && -s "$build/cm4-common.key" &&
+          $(cat "$build/cm4-common.key") == "$base_key" ]]; then
+        base_exists=1
+    fi
+    if [[ -n $core_key && -s "$build/cm4-core.img" && -s "$build/cm4-core.key" &&
+          $(cat "$build/cm4-core.key") == "$core_key" ]]; then
+        core_exists=1
+    fi
+    if [[ ${UCONSOLE_FORCE_SYNC:-0} == 1 && ${UCONSOLE_FROZEN_SYNC:-0} != 1 &&
+          -z ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
+        core_exists=0
+    fi
+    if (( reuse_core && ! core_exists )) && [[ -s "$build/cm4-core.img" ]]; then
+        echo 'Core checkpoint inputs or repository snapshot changed; use --rebuild-core.' >&2
+        return 1
+    fi
+    need_core_build=0
+    if (( rebuild_core || rebuild_base || ! core_exists || (want_core && ! reuse_core) )); then
         need_core_build=1
     fi
-elif (( want_core || rebuild_base || ! core_exists )); then
-    need_core_build=1
-fi
+    need_base_build=0
+    if (( rebuild_base || (need_core_build && ! base_exists) )); then
+        need_base_build=1
+    fi
+}
 
-need_base_build=0
-if (( rebuild_base )); then
-    need_base_build=1
-elif (( need_core_build && ! base_exists )); then
-    need_base_build=1
-fi
+plan_checkpoints
 
 host_cpus=$(nproc 2>/dev/null || echo 4)
 default_vm_cpus=$(( host_cpus < 4 ? host_cpus : 4 ))
@@ -212,7 +223,7 @@ if (( dry_run )); then
         if (( base_exists )); then
             base_status="HIT (rebuild: --rebuild-base)"
         else
-            base_status="MISS (build)"
+            base_status="MISS or STALE (build)"
         fi
     elif (( base_exists )); then
         if (( need_core_build )); then
@@ -236,7 +247,7 @@ if (( dry_run )); then
                 core_status="HIT (rebuild)"
             fi
         else
-            core_status="MISS (build)"
+            core_status="MISS or STALE (build)"
         fi
     else
         core_status="HIT (reuse)"
@@ -294,7 +305,7 @@ if (( dry_run )); then
 
     dry_stage_profiles=()
     if (( host_only )); then
-        if (( rebuild_base || ! base_exists )); then
+        if (( need_base_build )); then
             dry_stage_profiles+=(base)
         fi
         if (( need_core_build && ! want_core )); then
@@ -336,10 +347,29 @@ dl="$build/downloads"
 mkdir -p "$dl"
 exec 9>"$build/.lock"
 flock -n 9
+plan_checkpoints
 
 work_root=$(mktemp -d "$build/work.XXXXXX")
 trap 'rm -rf -- "$work_root"' EXIT
 payload_template="$work_root/payload-template"
+
+# Freeze one database snapshot per build; preserve the matching snapshot
+# when reusing an existing Core.
+if [[ -z ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
+    if (( need_core_build )); then
+        "$repo/scripts/images/host-prefetch-packages" "$repo" "$build" sync-only "$work_root/sync"
+    fi
+    export UCONSOLE_FROZEN_SYNC=1
+    core_key=$("$repo/scripts/images/checkpoint-key" "$repo" "$build" core "$image_size" "$base_tag")
+fi
+
+publish_checkpoint() {
+    local work_card=$1 name=$2 key=$3
+    printf '%s\n' "$key" > "$work_root/$name.key"
+    rm -f -- "$build/$name.key"
+    mv -f "$work_card" "$build/$name.img"
+    mv -f "$work_root/$name.key" "$build/$name.key"
+}
 
 log_phase() {
     local name=$1 start=$2
@@ -804,7 +834,7 @@ build_desktop_profile() {
     local profile=$1
     local phase_start=$SECONDS
     local card="$build/cm4-$profile.img"
-    local work_card="$build/cm4-$profile.work.img"
+    local work_card="$work_root/cm4-$profile.work.img"
     if [[ $disposable == 1 ]]; then
         mv "$build/cm4-core.img" "$work_card"
     else
@@ -820,7 +850,7 @@ build_desktop_profile() {
 
 if (( host_only )); then
     stage_profiles=()
-    if (( rebuild_base || ! base_exists )); then
+    if (( need_base_build )); then
         stage_profiles+=(base)
     fi
     if (( need_core_build && ! want_core )); then
@@ -853,12 +883,12 @@ if (( need_vm )); then
     prepare_payload_template
 fi
 if (( need_base_build )); then
-    download "$base_url" "$build/cm4-base.img.zst"
-    download "$base_url.sha256" "$build/cm4-base.img.zst.sha256"
-    (cd "$build" && sha256sum -c <(awk '{print $1 "  cm4-base.img.zst"}' cm4-base.img.zst.sha256))
-    if [[ ! -s $build/cm4-base.img ]]; then
-        zstd -d --sparse "$build/cm4-base.img.zst" -o "$build/cm4-base.img.part.$$"
-        mv "$build/cm4-base.img.part.$$" "$build/cm4-base.img"
+    download "$base_url" "$build/cm4-base-$base_tag.img.zst"
+    download "$base_url.sha256" "$build/cm4-base-$base_tag.img.zst.sha256"
+    (cd "$build" && sha256sum -c <(awk -v f="cm4-base-$base_tag.img.zst" '{print $1 "  " f}' "cm4-base-$base_tag.img.zst.sha256"))
+    if [[ ! -s $build/cm4-base-$base_tag.img ]]; then
+        zstd -d --sparse "$build/cm4-base-$base_tag.img.zst" -o "$work_root/base.img"
+        mv "$work_root/base.img" "$build/cm4-base-$base_tag.img"
     fi
 fi
 log_phase "host-prep" "$host_prep_start"
@@ -868,28 +898,28 @@ if (( need_base_build )); then
     mkdir -p "$build/firmware"
     # The pinned upstream image starts its FAT partition at sector 2048.
     rm -f "$build/firmware/config.txt"
-    mcopy -o -i "$build/cm4-base.img@@1048576" ::config.txt "$build/firmware/"
+    mcopy -o -i "$build/cm4-base-$base_tag.img@@1048576" ::config.txt "$build/firmware/"
     if [[ ! -s $build/firmware/bootcode.bin ]]; then
         "$repo/scripts/fix-boot-firmware.sh" "$build/firmware"
     fi
     if [[ $disposable == 1 ]]; then
-        rm -f -- "$build/cm4-base.img.zst"
-        mv "$build/cm4-base.img" "$build/cm4-common.work.img"
+        rm -f -- "$build/cm4-base-$base_tag.img.zst"
+        mv "$build/cm4-base-$base_tag.img" "$work_root/cm4-common.work.img"
     else
-        cp --reflink=auto --sparse=always "$build/cm4-base.img" "$build/cm4-common.work.img"
+        cp --reflink=auto --sparse=always "$build/cm4-base-$base_tag.img" "$work_root/cm4-common.work.img"
     fi
-    truncate -s "$image_size" "$build/cm4-common.work.img"
-    printf ', +\n' | sfdisk -N 2 --no-reread "$build/cm4-common.work.img"
-    mcopy -o -i "$build/cm4-common.work.img@@1048576" \
+    truncate -s "$image_size" "$work_root/cm4-common.work.img"
+    printf ', +\n' | sfdisk -N 2 --no-reread "$work_root/cm4-common.work.img"
+    mcopy -o -i "$work_root/cm4-common.work.img@@1048576" \
         "$build/firmware/"*.elf "$build/firmware/"*.dat "$build/firmware/"*.bin ::
-    run_guest base "$build/cm4-common.work.img"
-    mv "$build/cm4-common.work.img" "$build/cm4-common.img"
+    run_guest base "$work_root/cm4-common.work.img"
+    publish_checkpoint "$work_root/cm4-common.work.img" cm4-common "$base_key"
     log_phase "base" "$base_start"
 fi
 
 if (( need_core_build )); then
     core_start=$SECONDS
-    core_card="$build/cm4-core.work.img"
+    core_card="$work_root/cm4-core.work.img"
     if [[ $disposable == 1 ]]; then
         mv "$build/cm4-common.img" "$core_card"
     else
@@ -900,7 +930,7 @@ if (( need_core_build )); then
     patch_boot_config "$core_card"
     run_guest core "$core_card"
     check_boot_partition "$core_card"
-    mv "$core_card" "$build/cm4-core.img"
+    publish_checkpoint "$core_card" cm4-core "$core_key"
     log_phase "core" "$core_start"
 fi
 
