@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Validate the actual installed entries and command paths, not just templates.
+set -euo pipefail
+local_apps=/usr/local/share/applications
+system_apps=/usr/share/applications
+check() {
+    local entry=$1 expected=$2
+    test -s "$entry"
+    desktop-file-validate "$entry"
+    # Only inspect these known launchers; never execute a radio program here.
+    grep -Eq "^Exec=$expected([[:space:]]|$)" "$entry"
+}
+check "$local_apps/uconsole-gqrx-aio.desktop" '/usr/local/bin/sdr-launch gqrx SDR -- /usr/bin/gqrx'
+check "$local_apps/uconsole-sdrpp-aio.desktop" '/usr/local/bin/sdr-launch sdrpp SDR -- /usr/bin/sdrpp'
+check "$local_apps/uconsole-mepo-aio.desktop" '/usr/local/bin/aio-run GPS -- /usr/local/bin/mepo'
+check "$local_apps/uconsole-pygpsclient.desktop" '/usr/local/bin/pygpsclient'
+check "$local_apps/uconsole-satdump-aio.desktop" '/usr/local/bin/sdr-launch satdump-ui SDR -- /usr/local/bin/satdump-ui'
+check "$local_apps/satdump.desktop" '/usr/local/bin/satdump-ui'
+check "$local_apps/chirp.desktop" '/usr/local/bin/chirp'
+check "$local_apps/viking.desktop" '/usr/local/bin/viking'
+check "$system_apps/gpredict.desktop" '(/usr/bin/)?gpredict'
+check "$local_apps/direwolf.desktop" '/usr/local/bin/uconsole-direwolf'
+grep -Fxq 'Terminal=true' "$local_apps/direwolf.desktop"
+test -s /etc/direwolf/direwolf.conf
+test -s /usr/share/satdump/icon.png
+for path in /usr/local/bin/{sdr-launch,aio-run,mepo,pygpsclient,satdump-ui,chirp,viking,uconsole-direwolf} /usr/bin/{gqrx,sdrpp,gpredict,direwolf}; do
+    test -x "$path" || { echo "Missing launcher executable: $path" >&2; exit 1; }
+done
+echo 'Radio launcher validation passed.'

@@ -266,6 +266,7 @@ if [[ $profile != base ]]; then
     # silently prefill the native first-boot regional prompts.
     rm -f /etc/locale.conf /etc/localtime /etc/hostname
     python /run/image-build/configure-aio-boot "$module" /boot --check --verify-files
+    "$payload/sdr/check-radio-launchers"
     printf '%s\n' "$module" > /etc/uconsole-compute-module
     pacman -Q > /etc/uconsole-image-packages.txt
     if [[ ! -s /etc/uconsole-image-profile ]] || [[ $(< /etc/uconsole-image-profile) != "$profile" ]]; then

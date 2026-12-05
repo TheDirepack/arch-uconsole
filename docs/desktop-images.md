@@ -151,6 +151,7 @@ Alt acts as Super (`Mod`)** and **Right Alt stays Alt**. Bindings from
 | `Super+D` | Open Fuzzel application launcher |
 | `Super+Space` | Toggle Dux launcher and file search |
 | `Super+V` | Toggle clipboard history |
+| `Super+H` | Show Niri's built-in shortcut help |
 | `Super+B` | Open Firefox |
 | `Super+E` | Open Thunar file manager |
 | `Super+Alt+L` | Lock screen |
@@ -161,6 +162,24 @@ Alt acts as Super (`Mod`)** and **Right Alt stays Alt**. Bindings from
 | `Print` | Take screenshot |
 | `Super+Shift+E` | Exit Niri session |
 | Volume / Play / Prev / Next / Brightness keys | Adjust audio, MPRIS playback, and backlight (works on lock screen) |
+
+---
+
+## Shared desktop application shortcuts
+
+Left Alt is mapped to Super/Meta by keyd; Right Alt remains available. Both desktop images provide these defaults (user-overridable):
+
+| Shortcut | Niri + Dux | Plasma Bigscreen |
+|---|---|---|
+| Super+Return | Foot terminal | Konsole |
+| Super+B | Firefox | Firefox |
+| Super+E | Thunar | Dolphin |
+| Super+Shift+R | SDR++ (AIO V2) | SDR++ (AIO V2) |
+| Super+Shift+G | Gqrx (AIO V2) | Gqrx (AIO V2) |
+| Super+Shift+M | Mepo (AIO V2 GPS) | Mepo (AIO V2 GPS) |
+| Super+Shift+P | PyGPSClient | PyGPSClient |
+
+Niri uses the existing desktop files with `gio launch`; Plasma registers the same radio/GPS launchers through their native `X-KDE-Shortcuts` defaults and uses the existing KDE Dolphin shortcut, preserves Konsole's Ctrl+Alt+T while adding Super+Return, and registers Firefox through KDE's native global-accelerator desktop-file directory. User settings remain overridable; new accounts inherit the shortcut template in `/etc/skel`. Existing AIO launch wrappers acquire the required rail and release it when the app exits. Close the focused app with Super+Q (Niri) or Right Alt+F4 (Plasma). PyGPSClient retains its normal external-device behavior; do not force a GPS rail for it. No raw GPIO off shortcut: it could cut power to another active app. See #6 for physical qualification of shared rail ownership and cleanup. Niri's native Super+H overlay and Plasma's System Settings > Shortcuts provide customization/discovery.
 
 ---
 

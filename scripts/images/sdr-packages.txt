@@ -1,4 +1,5 @@
 airspy
+desktop-file-utils
 dump1090_rs
 glew
 glfw
