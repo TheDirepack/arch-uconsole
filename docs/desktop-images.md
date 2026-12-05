@@ -1,4 +1,4 @@
-# uConsole CM4 core and desktop images
+# uConsole CM4 and CM5 core and desktop images
 
 All three images target the ClockworkPi uConsole with a Raspberry Pi Compute
 Module 4. **Core** builds an Arch Linux ARM system with the uConsole CM4 kernel,
@@ -195,6 +195,8 @@ reusable checkpoints (`cm4-common.img`, `cm4-core.img`) live in `.image-build/`.
 
 ### Automated releases
 
+Each release includes six images (Core, Plasma Bigscreen and Niri + Dux for CM4 and CM5). CM5 is explicitly hardware-unverified in release notes and asset labels. Filenames and checksums retain the module name, including split downloads. Publication requires all six image builds to pass.
+
 The [release workflow](../.github/workflows/build-release.yml) runs on
 `ubuntu-26.04-arm` exclusively. Local Linux hosts retain support for both
 ARM64 (native GCC/binutils) and x86_64 (ARM64 cross-GCC/binutils).
@@ -308,4 +310,4 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `UCONSOLE_DISPOSABLE_BUILD` | Consume checkpoints and prune package caches (one profile, disposable workspace only) |
 | `UCONSOLE_VM_ACCEL` | auto, tcg or kvm; auto selects accessible KVM on ARM64, otherwise TCG |
 
-Boot-configuration changes automatically qualify both CM4 and experimental CM5 using the same package bundle and independent Core/desktop image jobs. Ordinary PRs and release tags remain CM4-only. A manual workflow dispatch can select either module. Artifact names include the module; only pushed release tags publish the qualified CM4 image set. No CM5 hardware support is claimed by successful image provisioning.
+Boot-configuration changes automatically qualify both CM4 and experimental CM5 using the same package bundle and independent Core/desktop image jobs. Ordinary PRs remain CM4-only. Release tags build and publish all three profiles for both modules; a manual workflow dispatch can select either module without publishing. Artifact and download filenames include the module. Release notes and individual CM5 asset labels explicitly say **hardware-unverified**. Successful image provisioning does not establish CM5 hardware compatibility.

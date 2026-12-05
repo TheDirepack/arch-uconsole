@@ -42,7 +42,9 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" == pull_request ]] && [[ -n $(git diff --name-only "$PR_BASE" HEAD -- scripts/images/configure-aio-boot config/config.txt.reference config/aio-v2/aio-rtc-fix scripts/fix-boot-firmware.sh) ]]; then
+          if [[ "$EVENT" == push ]]; then
+            echo 'matrix=["cm4","cm5"]' >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT" == pull_request ]] && [[ -n $(git diff --name-only "$PR_BASE" HEAD -- scripts/images/configure-aio-boot config/config.txt.reference config/aio-v2/aio-rtc-fix scripts/fix-boot-firmware.sh .github/workflows/build-release.yml scripts/prepare-release-assets.sh) ]]; then
             echo 'matrix=["cm4","cm5"]' >> "$GITHUB_OUTPUT"
           elif [[ "$REQUESTED_MODULE" == cm5 && "$EVENT" == workflow_dispatch ]]; then
             echo 'matrix=["cm5"]' >> "$GITHUB_OUTPUT"
@@ -319,7 +321,7 @@ jobs:
     if: github.ref_type == 'tag' && github.event_name == 'push'
     needs: [core, desktops]
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 180
     permissions:
       contents: write
       actions: read
@@ -341,14 +343,34 @@ jobs:
           fi
           git fetch --no-tags origin "refs/tags/$TAG"
           [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$(git rev-parse HEAD)" ]]
+          notes=$(mktemp)
+          cat > "$notes" <<'NOTES'
+          Flashable CM4 and CM5 disk images: Core, Plasma Bigscreen and Niri + Dux.
+
+          **CM5 — hardware-unverified.** CM5 images passed the automated build and artifact checks but have not been verified on physical CM5 hardware. Boot, display, Wi-Fi, RTC, GPS and AIO V2 operation may require fixes. CM4 is the previously hardware-tested platform; this does not imply every new image has been tested on-device.
+
+          Select the correct module in the filename. For split downloads, concatenate numbered parts in order and verify the original checksum before flashing. See docs/desktop-images.md.
+          NOTES
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "$TAG" --generate-notes --notes "Flashable CM4 disk images. For split downloads, concatenate numbered parts in order and verify the original checksum before flashing. See docs/desktop-images.md."
-          # Download, verify and upload one profile at a time.
-          for profile in core plasma-bigscreen niri-dux; do
-            work=$(mktemp -d "$RUNNER_TEMP/release-$profile.XXXXXX")
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-cm4-$profile" --dir "$work/images"
-            bash scripts/prepare-release-assets.sh "$work/images" "$work/assets" "$profile"
-            gh release upload "$TAG" "$work/assets/"* --repo "$GITHUB_REPOSITORY"
-            rm -rf -- "$work"
+            --title "$TAG" --generate-notes --notes-file "$notes"
+          rm -f "$notes"
+          # Download, verify and upload one module/profile at a time. Publish
+          # only after all six images have been verified and uploaded.
+          for module in cm4 cm5; do
+            for profile in core plasma-bigscreen niri-dux; do
+              work=$(mktemp -d "$RUNNER_TEMP/release-$module-$profile.XXXXXX")
+              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-$module-$profile" --dir "$work/images"
+              UCONSOLE_MODULE="$module" bash scripts/prepare-release-assets.sh "$work/images" "$work/assets" "$profile"
+              assets=()
+              for asset in "$work/assets/"*; do
+                if [[ $module == cm5 ]]; then
+                  assets+=("$asset#${asset##*/} (hardware-unverified)")
+                else
+                  assets+=("$asset")
+                fi
+              done
+              gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${assets[@]}"
+              rm -rf -- "$work"
+            done
           done
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
