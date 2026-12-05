@@ -1,113 +1,244 @@
-#!/bin/bash
-# aio-run: power the AIO V2 rails an app needs, run it, power them down after.
-#
-#   aio-run SDR -- gqrx
-#   aio-run SDR,GPS -- direwolf ...
-#   aio-run --reap     switch off rails that aio-run turned on and nothing holds
-#
-# Rails are reference counted per user session, so two apps sharing the SDR do
-# not cut each other off. A rail that was already on before the first aio-run
-# claimed it (switched on by hand, or a boot default) is left on afterwards.
-# Install to /usr/local/bin/aio-run. Needs the gpio group (pinctrl without root).
-set -u
+#!/usr/bin/env python3
+"""Coordinate AIO rail ownership across local users and application sessions."""
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
 
-declare -A PIN=([SDR]=7 [GPS]=27 [LORA]=16 [USB]=23)
-STATE="${XDG_RUNTIME_DIR:-/tmp/aio-run-$UID}/aio-rails"
-mkdir -p "$STATE"
+PINS = {"SDR": 7, "GPS": 27, "LORA": 16, "USB": 23}
+STATE = Path(os.environ.get("AIO_RUN_STATE", "/run/uconsole-aio"))
+PROC = Path("/proc")
+requested_signal = 0
 
-usage() { echo "usage: aio-run RAIL[,RAIL...] -- command [args...] | aio-run --reap" >&2; exit 2; }
-is_on() { pinctrl get "${PIN[$1]}" 2>/dev/null | grep -q '| hi'; }
-notify() {
-  notify-send "$1" >/dev/null 2>&1 || printf '%s\n' "$1" >&2
-}
 
-# prune holders whose process is gone; print how many remain
-holders() {
-  local d="$STATE/$1" n=0 f
-  mkdir -p "$d"
-  for f in "$d"/*; do
-    [[ -e $f ]] || continue
-    if kill -0 "${f##*/}" 2>/dev/null; then n=$((n + 1)); else rm -f "$f"; fi
-  done
-  echo "$n"
-}
+def report(message):
+    print(f"aio-run: {message}", file=sys.stderr)
 
-# Safety net: if an aio-run was killed before it could clean up (for example
-# its whole app scope was torn down when the window closed), its rail is left
-# on with no holder. Reaping switches such rails off. Runs at every start and
-# from aio-reap.timer.
-reap() {
-  (
-    flock 9
-    local r
-    for r in "${!PIN[@]}"; do
-      if [[ -f $STATE/$r.restore && $(holders "$r") -eq 0 ]]; then
-        aiov2_ctl "$r" off >/dev/null
-        rm -f "$STATE/$r.restore"
-      fi
-    done
-  ) 9>"$STATE/.lock"
-}
 
-if [[ ${1:-} == --reap ]]; then reap; exit 0; fi
-[[ $# -ge 3 && $2 == -- ]] || usage
-IFS=, read -ra RAILS <<<"${1^^}"
-shift 2
-for r in "${RAILS[@]}"; do [[ -n ${PIN[$r]:-} ]] || usage; done
+def proc_info(pid):
+    """Return state, session ID and start ticks, including comm with spaces."""
+    try:
+        fields = (PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0], int(fields[3]), int(fields[19])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
 
-acquire() {
-  local r=$1
-  (
-    flock 9
-    if [[ $(holders "$r") -eq 0 ]]; then
-      if is_on "$r"; then
-        rm -f "$STATE/$r.restore"          # someone else turned it on: leave it
-      else
-        echo off >"$STATE/$r.restore"
-        aiov2_ctl "$r" on >/dev/null
-      fi
-    fi
-    : >"$STATE/$r/$$"
-  ) 9>"$STATE/.lock"
-}
 
-release() {
-  local r=$1
-  (
-    flock 9
-    rm -f "$STATE/$r/$$"
-    if [[ $(holders "$r") -eq 0 && -f $STATE/$r.restore ]]; then
-      aiov2_ctl "$r" off >/dev/null
-      rm -f "$STATE/$r.restore"
-    fi
-  ) 9>"$STATE/.lock"
-}
+def alive(pid, start):
+    info = proc_info(pid)
+    return bool(info and info[0] != "Z" and info[2] == start)
 
-cleanup() {
-  trap - EXIT INT TERM HUP
-  [[ -n ${child:-} ]] && kill "$child" 2>/dev/null && wait "$child" 2>/dev/null
-  for r in "${RAILS[@]}"; do release "$r"; done
-}
-trap cleanup EXIT
-trap 'exit 130' INT TERM HUP
 
-reap
-for r in "${RAILS[@]}"; do acquire "$r"; done
+def session_alive(lease):
+    pid = lease.get("session")
+    if not pid:
+        return False
+    start = lease.get("session_start")
+    leader = proc_info(pid)
+    if leader and start is not None and leader[2] != start:
+        return False  # numeric session ID has been reused
+    floor = start if start is not None else lease["owner_start"]
+    for entry in PROC.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        info = proc_info(entry.name)
+        if info and info[0] != "Z" and info[1] == pid and info[2] >= floor:
+            return True
+    return False
 
-# wait for the hardware to appear
-for r in "${RAILS[@]}"; do
-  case $r in
-    SDR)
-      for _ in $(seq 40); do lsusb -d 0bda:2838 >/dev/null 2>&1 && break; sleep 0.25; done
-      lsusb -d 0bda:2838 >/dev/null 2>&1 || notify "AIO SDR did not appear on USB"
-      sleep 0.5 ;;
-    GPS) sleep 1 ;;
-  esac
-done
 
-"$@" &
-child=$!
-wait "$child"
-status=$?
-child=
-exit "$status"
+@contextlib.contextmanager
+def locked():
+    # tmpfiles creates the root:gpio, setgid directory. Do not silently fall
+    # back to per-user state. The shared lock must never follow a symlink.
+    fd = os.open(STATE / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW |
+                 os.O_NONBLOCK, 0o660)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RuntimeError("invalid shared lock")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def write_record(path, value):
+    fd, name = tempfile.mkstemp(dir=STATE, prefix=".pending-")
+    try:
+        with os.fdopen(fd, "w") as stream:
+            os.fchmod(stream.fileno(), 0o660)
+            json.dump(value, stream)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def read_record(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise RuntimeError(f"invalid lease {path.name}")
+        return json.load(stream)
+
+
+def owners():
+    held = set()
+    for path in STATE.glob("*.lease"):
+        lease = read_record(path)
+        if alive(lease["owner"], lease["owner_start"]) or session_alive(lease):
+            held.update(lease["rails"])
+        else:
+            path.unlink()
+    return held
+
+
+def level(rail):
+    output = subprocess.check_output(["pinctrl", "get", str(PINS[rail])], text=True)
+    match = re.search(r"\|\s*(hi|lo|--)(?:\s|$)", output)
+    if not match:
+        raise RuntimeError(f"cannot read {rail} pin state: {output.strip()}")
+    return match.group(1)
+
+
+def switch(rail, enabled):
+    subprocess.run(["aiov2_ctl", rail, "on" if enabled else "off"],
+                   stdout=subprocess.DEVNULL, check=True)
+    # The upstream tool does not propagate every pinctrl failure.
+    if level(rail) != ("hi" if enabled else "lo"):
+        raise RuntimeError(f"{rail} failed to switch {'on' if enabled else 'off'}")
+
+
+def restore_unused():
+    held = owners()
+    failed = False
+    for rail in PINS:
+        marker = STATE / (rail + ".restore")
+        if marker.exists() and rail not in held:
+            try:
+                if level(rail) != "lo":
+                    switch(rail, False)
+                marker.unlink()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                report(error)
+                failed = True  # retain marker for the next reap
+    return not failed
+
+
+def wait_hardware(rails):
+    if "SDR" in rails:
+        for _ in range(40):
+            if subprocess.run(["lsusb", "-d", "0bda:2838"],
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0:
+                break
+            if requested_signal:
+                return
+            time.sleep(0.25)
+        else:
+            report("AIO SDR did not appear on USB")
+        time.sleep(0.5)
+    if "GPS" in rails:
+        time.sleep(1)
+
+
+def handle_signal(signum, _frame):
+    global requested_signal
+    requested_signal = signum
+
+
+def launch(rails, argv):
+    owner = os.getpid()
+    lease = {"owner": owner, "owner_start": proc_info(owner)[2], "rails": []}
+    path = STATE / (uuid.uuid4().hex + ".lease")
+    child = None
+    status = 1
+    try:
+        with locked():
+            restore_unused()
+            held = owners()
+            for rail in rails:
+                if requested_signal:
+                    return 128 + requested_signal
+                # Record intent before toggling: cleanup can unwind even if
+                # power-on succeeds but the next operation fails.
+                lease["rails"].append(rail)
+                write_record(path, lease)
+                marker = STATE / (rail + ".restore")
+                current = level(rail)
+                if current != "hi":
+                    if rail not in held and not marker.exists():
+                        write_record(marker, {"restore": "off"})
+                    switch(rail, True)
+        wait_hardware(rails)
+        if requested_signal:
+            return 128 + requested_signal
+        with locked():
+            child = subprocess.Popen(argv, start_new_session=True)
+            lease["session"] = child.pid
+            info = proc_info(child.pid)
+            lease["session_start"] = info[2] if info else None
+            write_record(path, lease)
+        forwarded = False
+        while True:
+            if requested_signal and not forwarded:
+                try:
+                    os.killpg(child.pid, requested_signal)
+                except ProcessLookupError:
+                    pass
+                forwarded = True
+            try:
+                status = child.wait(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        status = 128 - status if status < 0 else status
+        if requested_signal:
+            status = 128 + requested_signal
+    finally:
+        with locked():
+            # Keep the lease if descendants remain in the app's session.
+            # A global timer eventually restores the last released rail.
+            if path.exists():
+                if session_alive(lease):
+                    lease["owner"] = 0
+                    lease["owner_start"] = 0
+                    write_record(path, lease)
+                else:
+                    path.unlink()
+            if not restore_unused() and status == 0:
+                status = 1
+    return status
+
+
+def main():
+    os.umask(0o007)
+    if sys.argv[1:] == ["--reap"]:
+        with locked():
+            return 0 if restore_unused() else 1
+    if len(sys.argv) < 4 or sys.argv[2] != "--":
+        report("usage: aio-run RAIL[,RAIL...] -- command [args...] | aio-run --reap")
+        return 2
+    rails = list(dict.fromkeys(sys.argv[1].upper().split(",")))
+    if any(rail not in PINS for rail in rails):
+        report("unknown or empty rail")
+        return 2
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, handle_signal)
+    return launch(rails, sys.argv[3:])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        report(error)
+        sys.exit(1)

@@ -637,7 +637,8 @@ prepare_host_stage() (
             install -Dm644 "$repo/config/aio-v2/60-gpio.rules" "$rootfs/etc/udev/rules.d/60-gpio.rules"
             install -d "$rootfs/etc/systemd/system" "$rootfs/etc/systemd/user" "$rootfs/usr/local/bin"
             install -m644 "$repo/config/aio-v2/"{aio-rtc-fix,bt-set-address}.service "$rootfs/etc/systemd/system/"
-            install -m644 "$repo/config/aio-v2/"aio-reap.{service,timer} "$rootfs/etc/systemd/user/"
+            install -m644 "$repo/config/aio-v2/"aio-reap.{service,timer} "$rootfs/etc/systemd/system/"
+            install -Dm644 "$repo/config/aio-v2/aio-rails.conf" "$rootfs/usr/lib/tmpfiles.d/uconsole-aio.conf"
             install -m755 "$repo/scripts/sdr/"{aio-run,sdr-launch} \
                 "$repo/config/aio-v2/"{aio-rtc-fix,bt-set-address,bt-sco-hci} "$rootfs/usr/local/bin/"
             cat > "$rootfs/usr/local/bin/viking" <<'SCRIPT'

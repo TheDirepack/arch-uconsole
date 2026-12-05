@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Use fake pinctrl/aiov2_ctl and real processes; no GPIO or root required."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+RUNNER = Path(__file__).resolve().parent / "sdr/aio-run"
+
+
+class Rails(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.env = dict(os.environ, AIO_RUN_STATE=str(self.state),
+                        MOCK=str(self.root), PATH=str(self.bin) + ":" + os.environ["PATH"])
+        for rail in ("USB", "LORA", "GPS", "SDR"):
+            (self.root / rail).write_text("lo")
+        for name, script in {
+            "pinctrl": """#!/bin/sh
+case "$2" in 23) r=USB;; 16) r=LORA;; 27) r=GPS;; 7) r=SDR;; *) exit 1;; esac
+[ ! -e "$MOCK/fail-read" ] || exit 1
+printf '%s: op | %s\\n' "$2" "$(cat "$MOCK/$r")"
+""",
+            "aiov2_ctl": """#!/bin/sh
+echo "$1 $2" >> "$MOCK/log"
+[ ! -e "$MOCK/fail-$1-$2" ] || exit 1
+[ ! -e "$MOCK/silent-$1-$2" ] || exit 0
+case "$2" in on) echo hi > "$MOCK/$1";; off) echo lo > "$MOCK/$1";; esac
+""",
+        }.items():
+            path = self.bin / name
+            path.write_text(script)
+            path.chmod(0o755)
+
+    def run_aio(self, *args):
+        return subprocess.run([sys.executable, str(RUNNER), *args], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+
+    def assert_rail(self, rail, state):
+        self.assertEqual((self.root / rail).read_text().strip(), state)
+
+    def start(self, *args):
+        process = subprocess.Popen([sys.executable, str(RUNNER), *args], env=self.env)
+        self.addCleanup(lambda: (process.kill(), process.wait()) if process.poll() is None else None)
+        return process
+
+    def wait_file(self, path):
+        for _ in range(200):
+            if path.exists():
+                return
+            time.sleep(.025)
+        self.fail(f"not created: {path}")
+
+    def test_overlap_and_original_state(self):
+        ready = self.root / "ready"
+        first = self.start("USB", "--", "sh", "-c", 'touch "$MOCK/ready"; sleep 2')
+        self.wait_file(ready)
+        self.assert_rail("USB", "hi")
+        self.assertEqual(self.run_aio("USB,USB", "--", "true").returncode, 0)
+        self.assert_rail("USB", "hi")
+        self.assertEqual(first.wait(timeout=5), 0)
+        self.assert_rail("USB", "lo")
+        (self.root / "USB").write_text("hi")
+        self.assertEqual(self.run_aio("USB", "--", "true").returncode, 0)
+        self.assert_rail("USB", "hi")
+
+    def test_partial_and_silent_failure(self):
+        (self.root / "silent-LORA-on").touch()
+        result = self.run_aio("USB,LORA", "--", "sh", "-c", 'touch "$MOCK/ran"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "ran").exists())
+        self.assert_rail("USB", "lo")
+        self.assert_rail("LORA", "lo")
+
+    def test_failed_restore_retries(self):
+        (self.root / "fail-USB-off").touch()
+        self.assertNotEqual(self.run_aio("USB", "--", "true").returncode, 0)
+        self.assert_rail("USB", "hi")
+        self.assertTrue((self.state / "USB.restore").exists())
+        (self.root / "fail-USB-off").unlink()
+        self.assertEqual(self.run_aio("--reap").returncode, 0)
+        self.assert_rail("USB", "lo")
+
+    def test_descendant_and_killed_launcher(self):
+        ready = self.root / "ready"
+        process = self.start("USB", "--", "sh", "-c", 'sleep 2 & touch "$MOCK/ready"; wait')
+        self.wait_file(ready)
+        process.kill()
+        process.wait()
+        self.assertEqual(self.run_aio("--reap").returncode, 0)
+        self.assert_rail("USB", "hi")
+        time.sleep(2.2)
+        self.assertEqual(self.run_aio("--reap").returncode, 0)
+        self.assert_rail("USB", "lo")
+
+    def test_read_failure_and_status(self):
+        (self.root / "fail-read").touch()
+        self.assertNotEqual(self.run_aio("USB", "--", "true").returncode, 0)
+        self.assertFalse((self.root / "log").exists())
+        (self.root / "fail-read").unlink()
+        self.assertEqual(self.run_aio("USB", "--", "sh", "-c", "exit 7").returncode, 7)
+
+
+if __name__ == "__main__":
+    unittest.main()
