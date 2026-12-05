@@ -160,6 +160,7 @@ def launch(rails, argv, child_umask):
     lease = {"owner": owner, "owner_start": proc_info(owner)[2], "rails": []}
     path = STATE / (uuid.uuid4().hex + ".lease")
     child = None
+    gate_released = False
     status = 1
     try:
         with locked():
@@ -182,11 +183,25 @@ def launch(rails, argv, child_umask):
         if requested_signal:
             return 128 + requested_signal
         with locked():
-            child = subprocess.Popen(argv, start_new_session=True, umask=child_umask)
-            lease["session"] = child.pid
-            info = proc_info(child.pid)
-            lease["session_start"] = info[2] if info else None
-            write_record(path, lease)
+            # The child cannot execute the application until its session is
+            # durably registered. A killed launcher closes the gate and the
+            # unregistered child exits without using the rails.
+            read_fd, write_fd = os.pipe()
+            try:
+                child = subprocess.Popen(
+                    [sys.executable, __file__, "--exec-gated", str(read_fd), *argv],
+                    start_new_session=True, umask=child_umask, pass_fds=(read_fd,))
+                lease["session"] = child.pid
+                info = proc_info(child.pid)
+                if not info:
+                    raise RuntimeError("cannot identify child session")
+                lease["session_start"] = info[2]
+                write_record(path, lease)
+                os.write(write_fd, b"1")
+                gate_released = True
+            finally:
+                os.close(read_fd)
+                os.close(write_fd)
         forwarded = False
         while True:
             if requested_signal and not forwarded:
@@ -204,6 +219,10 @@ def launch(rails, argv, child_umask):
         if requested_signal:
             status = 128 + requested_signal
     finally:
+        # If publication failed, closing the gate makes the child exit.
+        # Reap it before deciding whether any session still owns the rails.
+        if child is not None and not gate_released:
+            child.wait()
         with locked():
             # Keep the lease if descendants remain in the app's session.
             # A global timer eventually restores the last released rail.
@@ -219,6 +238,15 @@ def launch(rails, argv, child_umask):
 
 
 def main():
+    if len(sys.argv) >= 4 and sys.argv[1] == "--exec-gated":
+        fd = int(sys.argv[2])
+        try:
+            permitted = os.read(fd, 1) == b"1"
+        finally:
+            os.close(fd)
+        if not permitted:
+            return 1
+        os.execvp(sys.argv[3], sys.argv[3:])
     child_umask = os.umask(0o007)
     if sys.argv[1:] == ["--reap"]:
         with locked():

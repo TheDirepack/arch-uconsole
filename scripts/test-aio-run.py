@@ -134,6 +134,40 @@ case "$2" in on) echo hi > "$MOCK/$1";; off) echo lo > "$MOCK/$1";; esac
         self.assertEqual(self.run_aio("--reap").returncode, 0)
         self.assert_rail("USB", "lo")
 
+    def test_failed_session_publication_does_not_launch(self):
+        # Execute the real wrapper with a fault injected at session publication.
+        code = """
+import runpy, sys
+mod = runpy.run_path(sys.argv[1])
+main = mod["main"]
+original = main.__globals__["write_record"]
+def fail_session(path, record):
+    if "session" in record:
+        raise OSError("simulated failed lease publication")
+    return original(path, record)
+main.__globals__["write_record"] = fail_session
+sys.argv = [sys.argv[1], "USB", "--", "sh", "-c", 'touch "$MOCK/ran"']
+try:
+    main()
+except OSError:
+    sys.exit(1)
+sys.exit(0)
+"""
+        result = subprocess.run([sys.executable, "-c", code, str(RUNNER)],
+                                env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse((self.root / "ran").exists())
+        self.assert_rail("USB", "lo")
+        self.assertFalse(list(self.state.glob("*.lease")))
+
+    def test_descendant_after_direct_child_exits(self):
+        result = self.run_aio("USB", "--", "sh", "-c", 'sleep 2 >/dev/null 2>&1 &')
+        self.assertEqual(result.returncode, 0)
+        self.assert_rail("USB", "hi")
+        time.sleep(2.2)
+        self.assertEqual(self.run_aio("--reap").returncode, 0)
+        self.assert_rail("USB", "lo")
+
     def test_read_failure_and_status(self):
         (self.root / "fail-read").touch()
         self.assertNotEqual(self.run_aio("USB", "--", "true").returncode, 0)
