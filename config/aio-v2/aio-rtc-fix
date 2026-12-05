@@ -1,23 +1,33 @@
 #!/bin/sh
 # Retry the external PCF85063A without assuming an I2C bus or RTC index.
 # CM5 remaps I2C; never load the internal RTC by accident.
+sysfs=${AIO_RTC_SYSFS:-/sys}
+found=0
 for i in 1 2 3 4 5; do
-  for rtc in /sys/class/rtc/rtc*; do
+  for rtc in "$sysfs"/class/rtc/rtc*; do
     [ -r "$rtc/name" ] || continue
     case "$(cat "$rtc/name")" in
       *pcf85063*)
-        hwclock -s --rtc="/dev/${rtc##*/}" || true
-        exit 0 ;;
+        found=1
+        if hwclock -s --rtc="/dev/${rtc##*/}"; then
+          exit 0
+        fi ;;
     esac
   done
-  for dev in /sys/bus/i2c/devices/*-0051; do
+  for dev in "$sysfs"/bus/i2c/devices/*-0051; do
     [ -r "$dev/of_node/compatible" ] || continue
     if tr '\000' '\n' < "$dev/of_node/compatible" | grep -q 'pcf85063'; then
-      if [ ! -L "$dev/driver" ] && [ -w /sys/bus/i2c/drivers/rtc-pcf85063/bind ]; then
-        printf '%s\n' "${dev##*/}" > /sys/bus/i2c/drivers/rtc-pcf85063/bind 2>/dev/null || true
+      if [ ! -L "$dev/driver" ] && [ -w "$sysfs/bus/i2c/drivers/rtc-pcf85063/bind" ]; then
+        printf '%s\n' "${dev##*/}" > "$sysfs/bus/i2c/drivers/rtc-pcf85063/bind" 2>/dev/null || true
       fi
     fi
   done
   sleep 1
 done
+if [ "$found" -eq 1 ]; then
+  echo "aio-rtc-fix: external PCF85063 RTC found but clock synchronization failed" >&2
+else
+  echo "aio-rtc-fix: external PCF85063 RTC unavailable (board absent or probe failed)" >&2
+fi
+# Optional hardware must not block boot.
 exit 0

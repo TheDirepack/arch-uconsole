@@ -2,7 +2,7 @@
 # sdr-launch PROC RAILS -- command [args...]
 # Single-instance launcher for hardware apps. A second copy could contend for
 # the radio or the SDR++ config lock, so report an existing process and exit.
-# Otherwise run the command under aio-run to power the AIO rails while it runs.
+# Reserve atomically through aio-run; pgrep also checks direct launches.
 # Install to /usr/local/bin/sdr-launch.
 set -u
 [[ $# -ge 4 && $3 == -- ]] || { echo "usage: sdr-launch PROC RAILS -- command [args...]" >&2; exit 2; }
@@ -15,4 +15,4 @@ if pgrep -nx -- "$proc" >/dev/null || pgrep -nf "^python[0-9.]* [^ ]*/$proc( |$)
   exit 0
 fi
 
-exec aio-run "$rails" -- "$@"
+exec aio-run --single-instance "$proc" "$rails" -- "$@"
