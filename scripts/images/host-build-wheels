@@ -121,10 +121,22 @@ if ! wheelhouse_ready; then
         --only-binary=:all: \
         -r "$work/binary-requirements.txt"
 
+    # Capture exact source inputs before building local wheels. Fixed build
+    # timestamps and hash seed reduce build-to-build metadata variation.
+    mkdir -p "$work/sources"
+    python3 -m pip download --disable-pip-version-check --no-cache-dir \
+        --no-deps --no-build-isolation --no-binary=:all: \
+        --dest "$work/sources" "$yattag_requirement"
+    yattag_sources=("$work/sources/"yattag-*.tar.gz)
+    [[ ${#yattag_sources[@]} == 1 && -s ${yattag_sources[0]} ]]
+    echo 'Resolved upstream Python artifact SHA256 (before pruning/building):'
+    (cd "$work/wheels" && LC_ALL=C sha256sum ./*.whl)
+    (cd "$work/sources" && LC_ALL=C sha256sum ./*.tar.gz)
+    export SOURCE_DATE_EPOCH=315532800 PYTHONHASHSEED=0
     python3 -m pip wheel --disable-pip-version-check --no-cache-dir \
         --no-deps --no-build-isolation \
         --wheel-dir "$work/wheels" \
-        "$yattag_requirement"
+        "${yattag_sources[0]}"
 
     if [[ ! -s $chirp_tar ]]; then
         tar_tmp="$chirp_tar.part.$$.$RANDOM"
@@ -233,6 +245,8 @@ PY
     shopt -u nullglob
 
     (cd "$wheelhouse" && LC_ALL=C sha256sum ./*.whl > .sha256)
+    echo 'Built and retained Python wheel SHA256:'
+    cat "$wheelhouse/.sha256"
     stamp_tmp="$stamp.part.$$.$RANDOM"
     printf '%s\n' "$expected_stamp" > "$stamp_tmp"
     chmod 0644 "$stamp_tmp"
