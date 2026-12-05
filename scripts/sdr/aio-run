@@ -90,30 +90,33 @@ def read_record(path):
         return json.load(stream)
 
 
-def owners():
-    held = set()
+def active_leases():
+    # All callers hold the shared lock.
     for path in STATE.glob("*.lease"):
         lease = read_record(path)
         if alive(lease["owner"], lease["owner_start"]) or session_alive(lease):
-            held.update(lease["rails"])
+            yield lease
         else:
             path.unlink()
-    return held
+
+
+def owners():
+    return {rail for lease in active_leases() for rail in lease["rails"]}
 
 
 def level(rail):
     output = subprocess.check_output(["pinctrl", "get", str(PINS[rail])], text=True)
-    match = re.search(r"\|\s*(hi|lo|--)(?:\s|$)", output)
+    match = re.search(r"^\s*\d+:\s+(\S+)[^|\n]*\|\s*(hi|lo|--)(?:\s|$)", output, re.MULTILINE)
     if not match:
         raise RuntimeError(f"cannot read {rail} pin state: {output.strip()}")
-    return match.group(1)
+    return match.group(1), match.group(2)
 
 
 def switch(rail, enabled):
     subprocess.run(["aiov2_ctl", rail, "on" if enabled else "off"],
                    stdout=subprocess.DEVNULL, check=True)
     # The upstream tool does not propagate every pinctrl failure.
-    if level(rail) != ("hi" if enabled else "lo"):
+    if level(rail) != ("op", "hi" if enabled else "lo"):
         raise RuntimeError(f"{rail} failed to switch {'on' if enabled else 'off'}")
 
 
@@ -124,7 +127,7 @@ def restore_unused():
         marker = STATE / (rail + ".restore")
         if marker.exists() and rail not in held:
             try:
-                if level(rail) != "lo":
+                if level(rail) != ("op", "lo"):
                     switch(rail, False)
                 marker.unlink()
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -155,9 +158,11 @@ def handle_signal(signum, _frame):
     requested_signal = signum
 
 
-def launch(rails, argv, child_umask):
+def launch(rails, argv, child_umask, instance=None):
     owner = os.getpid()
     lease = {"owner": owner, "owner_start": proc_info(owner)[2], "rails": []}
+    if instance is not None:
+        lease["instance"] = instance
     path = STATE / (uuid.uuid4().hex + ".lease")
     child = None
     gate_released = False
@@ -165,7 +170,14 @@ def launch(rails, argv, child_umask):
     try:
         with locked():
             restore_unused()
-            held = owners()
+            leases = list(active_leases())
+            if instance is not None:
+                if any(record.get("instance") == instance for record in leases):
+                    report(f"{instance} is already running")
+                    return 0
+                # Reserve before touching hardware or spawning the child.
+                write_record(path, lease)
+            held = {rail for record in leases for rail in record["rails"]}
             for rail in rails:
                 if requested_signal:
                     return 128 + requested_signal
@@ -175,7 +187,7 @@ def launch(rails, argv, child_umask):
                 write_record(path, lease)
                 marker = STATE / (rail + ".restore")
                 current = level(rail)
-                if current != "hi":
+                if current != ("op", "hi"):
                     if rail not in held and not marker.exists():
                         write_record(marker, {"restore": "off"})
                     switch(rail, True)
@@ -251,16 +263,23 @@ def main():
     if sys.argv[1:] == ["--reap"]:
         with locked():
             return 0 if restore_unused() else 1
-    if len(sys.argv) < 4 or sys.argv[2] != "--":
-        report("usage: aio-run RAIL[,RAIL...] -- command [args...] | aio-run --reap")
+    args = sys.argv[1:]
+    instance = None
+    if args[:1] == ["--single-instance"]:
+        if len(args) < 2 or not re.fullmatch(r"[A-Za-z0-9_.+-]+", args[1]):
+            report("invalid single-instance name")
+            return 2
+        instance, args = args[1], args[2:]
+    if len(args) < 3 or args[1] != "--":
+        report("usage: aio-run [--single-instance NAME] RAIL[,RAIL...] -- command [args...] | aio-run --reap")
         return 2
-    rails = list(dict.fromkeys(sys.argv[1].upper().split(",")))
+    rails = list(dict.fromkeys(args[0].upper().split(",")))
     if any(rail not in PINS for rail in rails):
         report("unknown or empty rail")
         return 2
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, handle_signal)
-    return launch(rails, sys.argv[3:], child_umask)
+    return launch(rails, args[2:], child_umask, instance)
 
 
 if __name__ == "__main__":

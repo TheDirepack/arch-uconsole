@@ -3,3 +3,4 @@ Type=Application
 Name=Gqrx (AIO V2)
 Exec=/usr/local/bin/sdr-launch gqrx SDR -- /usr/bin/gqrx
 Categories=AudioVideo;HamRadio;
+X-KDE-Shortcuts=Meta+Shift+G

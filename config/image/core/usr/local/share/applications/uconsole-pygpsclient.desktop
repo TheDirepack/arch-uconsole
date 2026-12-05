@@ -3,3 +3,4 @@ Type=Application
 Name=PyGPSClient
 Exec=/usr/local/bin/pygpsclient
 Categories=Utility;
+X-KDE-Shortcuts=Meta+Shift+P

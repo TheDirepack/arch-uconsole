@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble the flashable CM4 core and desktop images.
+# Assemble flashable CM4/CM5 core and desktop images.
 # Downloads, package prefetch, Python wheelhouse builds, extraction, boot
 # firmware/config patching, static config overlays, and (when
 # aarch64-linux-gnu-g++ is available) ARM64 package cross-compilation run
@@ -22,7 +22,7 @@ usage() {
     cat <<'EOF'
 Usage: build-desktop-images.sh [OPTIONS] [PROFILE...]
 
-Build flashable uConsole CM4 images (`core`, `plasma-bigscreen`, `niri-dux`).
+Build flashable uConsole CM4 or CM5 images (`core`, `plasma-bigscreen`, `niri-dux`).
 When no PROFILE is given, builds all three profiles.
 
 Options:
@@ -32,10 +32,10 @@ Options:
   --dry-run         Resolve profiles, checkpoint plan, VM sizing, parallel mode,
                     and compression mode, then print the plan and exit.
   --parallel        Build desktop profiles (plasma-bigscreen, niri-dux)
-                    concurrently after cm4-core.img is ready.
-  --reuse-core      Reuse matching cm4-core.img; reject an existing stale checkpoint.
-  --rebuild-base    Force rebuilding the cm4-common.img base checkpoint.
-  --rebuild-core    Force rebuilding the cm4-core.img core checkpoint.
+                    concurrently after the selected module's Core checkpoint is ready.
+  --reuse-core      Reuse matching <module>-core.img; reject an existing stale checkpoint.
+  --rebuild-base    Force rebuilding the <module>-common.img base checkpoint.
+  --rebuild-core    Force rebuilding the <module>-core.img core checkpoint.
   --fast-compress   Pass -1 to zstd for faster compression.
   --no-compress     Write only raw .img files in images/ (skip .img.zst/.sha256).
   --no-raw          Write only .img.zst and .sha256 in images/ (skip raw .img).
