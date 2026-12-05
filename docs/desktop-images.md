@@ -1,8 +1,9 @@
 # uConsole CM4 and CM5 core and desktop images
 
-All three images target the ClockworkPi uConsole with a Raspberry Pi Compute
-Module 4. **Core** builds an Arch Linux ARM system with the uConsole CM4 kernel,
-boot firmware, shared applications, Mepo, the full SDR toolkit, AIO V2 support,
+All three profiles target the ClockworkPi uConsole with a Raspberry Pi Compute
+Module 4 or 5 (CM5 hardware-unverified). **Core** builds an Arch Linux ARM system
+with the matching uConsole kernel, boot firmware, shared applications, Mepo,
+the full SDR toolkit, AIO V2 support,
 and SteamOS aarch64 preview repositories. **Plasma Bigscreen** and
 **Niri + Dux** are built on top of snapshots of Core.
 
@@ -12,9 +13,9 @@ and SteamOS aarch64 preview repositories. **Plasma Bigscreen** and
 
 | Profile | Output archive | Session | Display manager & locker |
 | --- | --- | --- | --- |
-| `core` | `uconsole-cm4-core.img.zst` | Console (`multi-user.target`) | Console login |
-| `plasma-bigscreen` | `uconsole-cm4-plasma-bigscreen.img.zst` | KDE Plasma Bigscreen (`plasma-meta`, `kde-applications-meta`, Haruna) | Plasma Login Manager (`plasmalogin`) & Plasma Screen Locker |
-| `niri-dux` | `uconsole-cm4-niri-dux.img.zst` | Niri + Dux Shell, Firefox, Thunar, Foot, Fuzzel, File Roller, Mousepad, Zathura, mpv | `greetd` + Dux Greeter (`dms-greeter`) & Dux lock screen |
+| `core` | `uconsole-<module>-core.img.zst` | Console (`multi-user.target`) | Console login |
+| `plasma-bigscreen` | `uconsole-<module>-plasma-bigscreen.img.zst` | KDE Plasma Bigscreen (`plasma-meta`, `kde-applications-meta`, Haruna) | Plasma Login Manager (`plasmalogin`) & Plasma Screen Locker |
+| `niri-dux` | `uconsole-<module>-niri-dux.img.zst` | Niri + Dux Shell, Firefox, Thunar, Foot, Fuzzel, File Roller, Mousepad, Zathura, mpv | `greetd` + Dux Greeter (`dms-greeter`) & Dux lock screen |
 
 Each image records its profile in `/etc/uconsole-image-profile` and its full
 installed package manifest in `/etc/uconsole-image-packages.txt`.
@@ -26,8 +27,8 @@ installed package manifest in `/etc/uconsole-image-packages.txt`.
 ### Base & Core
 
 - **Base system & kernel:** `wdkdot/uconsole-arch` rootfs upgraded with
-  `linux-uconsole-cm4-git`, VideoCore boot firmware, `clockworkpi-uconsole-cm4`
-  overlay, `zram-generator` (`zstd`, `zram-size = ram`), `keyd` (`Left Alt`
+  `linux-uconsole-<module>-git`, matching boot firmware and
+  `clockworkpi-uconsole-<module>` overlay, `zram-generator` (`zstd`, `zram-size = ram`), `keyd` (`Left Alt`
   mapped to `Super`), `NetworkManager`, `bluez`, `wireplumber` + `pipewire`, and
   `power-profiles-daemon`.
 - **Shared apps:** Package selections follow the
@@ -329,4 +330,4 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `UCONSOLE_DISPOSABLE_BUILD` | Consume checkpoints and prune package caches (one profile, disposable workspace only) |
 | `UCONSOLE_VM_ACCEL` | auto, tcg or kvm; auto selects accessible KVM on ARM64, otherwise TCG |
 
-Boot-configuration changes automatically qualify both CM4 and experimental CM5 using the same package bundle and independent Core/desktop image jobs. Ordinary PRs remain CM4-only. Release tags build and publish all three profiles for both modules; a manual workflow dispatch can select either module without publishing. Artifact and download filenames include the module. Release notes and individual CM5 asset labels explicitly say **hardware-unverified**. Successful image provisioning does not establish CM5 hardware compatibility.
+Every PR that triggers image CI qualifies both CM4 and experimental CM5 using the same package bundle and independent Core/desktop image jobs. Documentation-only PRs do not trigger image builds. Release tags build and publish all three profiles for both modules; a manual workflow dispatch can select either module without publishing. Artifact and download filenames include the module. Release notes and individual CM5 asset labels explicitly say **hardware-unverified**. Successful image provisioning does not establish CM5 hardware compatibility.

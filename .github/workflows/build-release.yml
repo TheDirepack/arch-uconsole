@@ -38,13 +38,11 @@ jobs:
         id: modules
         env:
           REQUESTED_MODULE: ${{ inputs.module || 'cm4' }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" == push ]]; then
-            echo 'matrix=["cm4","cm5"]' >> "$GITHUB_OUTPUT"
-          elif [[ "$EVENT" == pull_request ]] && [[ -n $(git diff --name-only "$PR_BASE" HEAD -- scripts/images/configure-aio-boot config/config.txt.reference config/aio-v2/aio-rtc-fix scripts/fix-boot-firmware.sh .github/workflows/build-release.yml scripts/prepare-release-assets.sh) ]]; then
+          # Shared image code can affect either module; avoid a fragile allowlist.
+          if [[ "$EVENT" == push || "$EVENT" == pull_request ]]; then
             echo 'matrix=["cm4","cm5"]' >> "$GITHUB_OUTPUT"
           elif [[ "$REQUESTED_MODULE" == cm5 && "$EVENT" == workflow_dispatch ]]; then
             echo 'matrix=["cm5"]' >> "$GITHUB_OUTPUT"

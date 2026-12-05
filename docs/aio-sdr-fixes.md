@@ -34,8 +34,7 @@ echo 1-0051 | sudo tee /sys/bus/i2c/drivers/rtc-pcf85063/bind
 
 On an uninitialized chip, the first bind logs `POR issue detected, sending a SW
 reset`, which is expected. [`config/aio-v2/aio-rtc-fix`](../config/aio-v2/aio-rtc-fix)
-retries the bind when `/dev/rtc0` is missing and runs `hwclock -s --rtc=/dev/rtc0`
-before `time-set.target`.
+discovers the external PCF85063 RTC, retries binding and clock synchronization before `time-set.target`, and logs a diagnostic if unsuccessful. Missing AIO hardware does not block boot.
 
 Its unit ([`config/aio-v2/aio-rtc-fix.service`](../config/aio-v2/aio-rtc-fix.service))
 must keep `DefaultDependencies=no`; without it, an ordering cycle causes systemd
@@ -271,8 +270,7 @@ headers, then add `/usr/local/lib` and `/usr/local/lib/satdump/plugins` to
 
 [`scripts/sdr/aio-run`](../scripts/sdr/aio-run) reference-counts AIO V2 rails
 across local users and services (preserving rails that were already on) and
-restores them after the last application session exits; [`scripts/sdr/sdr-launch`](../scripts/sdr/sdr-launch) prevents duplicate
-launches before invoking `aio-run`. `aio-reap.timer` cleans up orphaned rails if
+restores them after the last application session exits; [`scripts/sdr/sdr-launch`](../scripts/sdr/sdr-launch) reserves a single application instance atomically in the shared lease before powering hardware. Direct launches outside the wrapper are checked on a best-effort basis. `aio-reap.timer` cleans up orphaned rails if
 an app is killed abruptly.
 
 ```bash
@@ -286,4 +284,4 @@ sudo systemctl enable --now aio-reap.timer
 sdr-launch sdrpp SDR -- sdrpp --autostart
 ```
 
-The shared runtime directory is restricted to root and the existing `gpio` group. GPIO readback confirms each transition; failed restoration remains pending for retry. App descendants in the same Linux session retain their rail lease even after the original launcher exits. Applications that deliberately create a separate session must manage their own hardware lifetime. Direct manual GPIO changes bypass the lease mechanism. The global reaper runs even without a desktop login.
+The shared runtime directory is restricted to root and the existing `gpio` group. GPIO readback confirms output mode as well as the requested high/low level; failed restoration remains pending for retry. App descendants in the same Linux session retain their rail lease even after the original launcher exits. Applications that deliberately create a separate session must manage their own hardware lifetime. Direct manual GPIO changes bypass the lease mechanism. The global reaper runs even without a desktop login.
