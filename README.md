@@ -1,8 +1,8 @@
-# Arch Linux ARM for the ClockworkPi uConsole (CM4)
+# Arch Linux ARM for the ClockworkPi uConsole (CM4 and CM5)
 
 Build and configure Arch Linux ARM images for the ClockworkPi uConsole with a
 Raspberry Pi Compute Module 4. This fork replaces the upstream Omarchy/Hyprland
-desktop with a host-first ARM64 image builder producing three CM4 disk images,
+desktop with a host-first ARM64 image builder producing three disk image profiles for each module,
 alongside HackerGadgets AIO V2 hardware integration, a CM4-tuned SDR toolkit,
 Valve's optional SteamOS aarch64 preview repositories, and a lean optional
 security toolkit.
@@ -39,6 +39,8 @@ See [CM4 core and desktop images](docs/desktop-images.md) for full package,
 service, keybinding, and host-builder details.
 
 ---
+
+**CM5 images: hardware-unverified.** Releases include all three profiles for both modules. Choose the `uconsole-cm4-*` or `uconsole-cm5-*` image matching your hardware. CM5 automated build checks do not establish physical compatibility.
 
 ## Quick start (CM4 images)
 

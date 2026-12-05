@@ -2,6 +2,8 @@
 # Stage verified release assets; GitHub requires each asset to be < 2 GiB.
 set -euo pipefail
 [[ $# -ge 2 ]] || { echo "Usage: $0 IMAGE_DIR ASSET_DIR [PROFILE...]" >&2; exit 2; }
+module=${UCONSOLE_MODULE:-cm4}
+case $module in cm4|cm5) ;; *) echo 'Invalid UCONSOLE_MODULE' >&2; exit 2 ;; esac
 src=$(realpath "$1")
 dest=$(realpath -m "$2")
 limit=${RELEASE_PART_BYTES:-1992294400}
@@ -14,7 +16,7 @@ if (( ${#profiles[@]} == 0 )); then profiles=(core plasma-bigscreen niri-dux); f
 mkdir "$dest"
 for profile in "${profiles[@]}"; do
     case "$profile" in core|plasma-bigscreen|niri-dux) ;; *) exit 2 ;; esac
-    name="uconsole-cm4-$profile.img.zst"
+    name="uconsole-$module-$profile.img.zst"
     image="$src/$name"
     [[ -s $image && -s $image.sha256 ]]
     (cd "$src" && sha256sum --strict -c "$name.sha256")

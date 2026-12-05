@@ -9,7 +9,7 @@ inputs=(
     scripts/build-desktop-images.sh scripts/images/checkpoint-key
     scripts/images/provision scripts/images/guest-init
     scripts/images/verify-guest-result scripts/images/host-prefetch-packages
-    scripts/fix-boot-firmware.sh config/image/base config/keyd-default.conf
+    scripts/fix-boot-firmware.sh scripts/images/configure-aio-boot config/image/base config/keyd-default.conf
 )
 case $stage in
     base) ;;
@@ -34,7 +34,7 @@ if [[ $stage == core && -z ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
     done
 fi
 {
-    printf '%s\n' checkpoint-v1 "$stage" "$size" "$base_tag" \
+    printf '%s\n' checkpoint-v2 "$stage" "$size" "$base_tag" "${UCONSOLE_MODULE:-cm4}" \
         "${UCONSOLE_SKIP_HOST_PREFETCH:-}" "${UCONSOLE_SKIP_HOST_WHEELS:-}" "${UCONSOLE_SKIP_HOST_CROSS:-}"
     find "${inputs[@]}" -type f -print0 | sort -z | xargs -0 -r sha256sum
     if [[ $stage == core && -z ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then

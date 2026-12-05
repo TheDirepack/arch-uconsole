@@ -176,3 +176,7 @@ Arch Linux ARM does not ship a `gpio` group by default, so `pinctrl` and
 `aiov2_ctl` need `sudo` unless you create the `gpio` group and install
 [`config/aio-v2/60-gpio.rules`](../config/aio-v2/60-gpio.rules) (see
 [GPIO access without root](aio-sdr-fixes.md#2-gpio-access-without-root)).
+
+## CM5 experimental profile
+
+The [HackerGadgets hardware guide](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide) specifies different RTC and GPS routing on CM5. The explicit CM5 image profile uses the upstream CM5 kernel, external RTC on the remapped I2C bus, UART0 (/dev/ttyAMA0), and SPI1 for LoRa. CM4 retains its existing RTC, /dev/ttyS0 and SPI1 configuration. Do not enable SPI0 on CM5 for the AIO board. The RTC recovery helper identifies the actual PCF85063 device rather than assuming bus 1 or rtc0. CM5 configuration is experimental pending physical boot, RTC, GPS and LoRa validation. USB3/Ethernet require the separate hardware upgrade kit.

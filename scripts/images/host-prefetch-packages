@@ -260,7 +260,7 @@ preferred = {
 roots_by_profile = {
     'base': [
         'archlinuxarm-keyring',
-        'linux-uconsole-cm4-git',
+        'linux-uconsole-' + os.environ.get('UCONSOLE_MODULE', 'cm4') + '-git',
         'linux-firmware',
         'pipewire',
         'pipewire-pulse',
