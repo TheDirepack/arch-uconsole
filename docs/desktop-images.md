@@ -176,10 +176,23 @@ Niri uses the existing desktop files with `gio launch`; Plasma registers the sam
 ## Build locally
 
 Run [`scripts/build-desktop-images.sh`](../scripts/build-desktop-images.sh) on
-a Linux host:
+a Linux host (its internal stages live under `scripts/images/lib/image/` and `scripts/images/lib/packages/`):
 
 ```bash
 ./scripts/build-desktop-images.sh [OPTIONS] [core|plasma-bigscreen|niri-dux ...]
+```
+
+### Makefile shortcuts
+
+The root [`Makefile`](../Makefile) wraps common build, host-staging, and validation tasks (`make help` lists all targets and variables):
+
+```bash
+make dry-run MODULE=cm4                     # Print checkpoint plan without building
+make core                                   # Build Core
+make desktops                               # Build plasma-bigscreen + niri-dux (--reuse-core --parallel)
+make host-packages                          # Build and verify host ARM64 packages only
+make rebuild-pkg PKG=direwolf               # Invalidate one package key and rebuild it
+make check                                  # Run shell, Python, desktop-entry, and offline test suites
 ```
 
 For an experimental CM5 build, set `UCONSOLE_MODULE=cm5` (default `cm4`). The upstream base image, kernel, boot configuration, checkpoints and output names are selected explicitly; CM5 images are not yet hardware-qualified. Use separate build directories for independent repository snapshots. When no profile is given, it builds all three (`core`, `plasma-bigscreen`,

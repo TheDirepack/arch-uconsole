@@ -40,6 +40,19 @@ if UCONSOLE_IMAGE_SIZE=32G plan --reuse-core niri-dux; then exit 1; fi
 if plan --reuse-core --rebuild-base niri-dux; then exit 1; fi
 if plan --no-raw --no-compress core; then exit 1; fi
 plan --rebuild-base niri-dux | grep -F 'HIT (rebuild: --rebuild-base)'
+stamp
+printf '\n# test package lib change\n' >> "$work/scripts/images/lib/packages/recipes.sh"
+if plan --reuse-core niri-dux; then exit 1; fi
+pkg_plan=$(plan niri-dux)
+grep -F 'cm4-common.img:   HIT (reuse)' <<< "$pkg_plan"
+grep -F 'cm4-core.img:     MISS or STALE (build)' <<< "$pkg_plan"
+stamp
+printf '\n# test image lib change\n' >> "$work/scripts/images/lib/image/plan.sh"
+if plan --reuse-core niri-dux; then exit 1; fi
+img_plan=$(plan niri-dux)
+grep -F 'cm4-common.img:   MISS or STALE (build)' <<< "$img_plan"
+grep -F 'cm4-core.img:     MISS or STALE (build)' <<< "$img_plan"
+stamp
 rm "$build/downloads/pacman-sync/extra.db"
 if plan --reuse-core niri-dux; then exit 1; fi
 [[ ! -e $UCONSOLE_IMAGE_DIR ]]

@@ -16,9 +16,10 @@ From a Linux build host, follow the prerequisites in [desktop-images.md](docs/de
 ./scripts/build-desktop-images.sh core
 ./scripts/build-desktop-images.sh niri-dux
 ./scripts/build-desktop-images.sh plasma-bigscreen
+make check
 ```
 
-Build the affected profiles; a full build is unnecessary for documentation-only changes. Check shell scripts with their declared interpreter's syntax checker and ShellCheck, custom PKGBUILDs with namcap on Arch, and desktop/systemd/Niri configuration with the relevant native validators. Do not execute image provisioning scripts directly on your host to test syntax. Report checks you actually ran and any failures or untested paths.
+Build the affected profiles; a full build is unnecessary for documentation-only changes. Run `make check` for offline static/regression validation, or check shell scripts with their declared interpreter's syntax checker and ShellCheck, custom PKGBUILDs with namcap on Arch, and desktop/systemd/Niri configuration with the relevant native validators. Do not execute image provisioning scripts directly on your host to test syntax. Report checks you actually ran and any failures or untested paths.
 
 For package changes, preserve architecture support, pin sources and verify checksums where available. Explain cache invalidation when changing build inputs. For hardware changes, document the module, expansion board, kernel, image profile, expected rail states and actual test results. Avoid destructive flashing or changing GPIO/RTC state without verifying the target.
 

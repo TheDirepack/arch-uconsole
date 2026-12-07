@@ -20,6 +20,8 @@ jobs:
         run: bash scripts/validate-shell.sh
       - name: Test checkpoint planning and invalidation
         run: bash scripts/test-image-checkpoints.sh
+      - name: Test host sysroot resolver
+        run: python3 scripts/test-resolve-sysroot.py
       - name: Test AIO shared rail ownership
         run: sudo python3 scripts/test-aio-run.py
       - name: Test non-invasive AIO diagnostics
