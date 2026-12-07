@@ -261,7 +261,9 @@ roots_by_profile = {
     'base': [
         'archlinuxarm-keyring',
         'linux-uconsole-' + os.environ.get('UCONSOLE_MODULE', 'cm4') + '-git',
-        'linux-firmware',
+        'linux-firmware-broadcom',
+        'linux-firmware-whence',
+        'linux-firmware-realtek',
         'pipewire',
         'pipewire-pulse',
         'wireplumber',
@@ -529,6 +531,7 @@ write_pacman_conf() {
 HoldPkg     = pacman glibc
 Architecture = aarch64
 DisableSandbox
+NoExtract   = usr/bin/dpdk-* usr/share/doc/* usr/share/gtk-doc/* usr/share/man/* usr/share/info/*
 SigLevel    = Required DatabaseOptional
 LocalFileSigLevel = Optional
 CacheDir    = /run/image-build/stage/pacman-pkg

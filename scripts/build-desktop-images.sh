@@ -44,7 +44,7 @@ vm_cpus=0
 host_mem_mb=0
 default_vm_mem_mb=0
 vm_mem_mb=0
-zstd_threads=4
+xz_threads=4
 effective_parallel=0
 
 # shellcheck source=images/lib/image/plan.sh

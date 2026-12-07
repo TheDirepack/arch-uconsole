@@ -28,9 +28,9 @@ The previous CM4 hardware baseline was tested on a ClockworkPi uConsole with a C
 
 | Profile | Output archive | Session & highlights |
 | --- | --- | --- |
-| `core` | `uconsole-<module>-core.img.zst` | Console login; Arch Linux ARM base, matching uConsole kernel/firmware/overlay, shared apps, Mepo, full SDR toolkit, AIO V2 + `chrony`/`gpsd`, SteamOS aarch64 repos |
-| `plasma-bigscreen` | `uconsole-<module>-plasma-bigscreen.img.zst` | Core + KDE Plasma Bigscreen (`plasma-meta`, `kde-applications-meta`, Haruna), CUPS, Plasma Login Manager, auto DSI-1 panel rotation |
-| `niri-dux` | `uconsole-<module>-niri-dux.img.zst` | Core + Niri + Dux Shell/Greeter/Companions (`dsearch`, `dcal`, `dfiles`, `dgop`), Firefox, Thunar, Foot, Fuzzel, CUPS, systemd-wired `gnome-keyring` |
+| `core` | `uconsole-<module>-core.img.xz` | Console login; Arch Linux ARM base, matching uConsole kernel/firmware/overlay, shared apps, Mepo, full SDR toolkit, AIO V2 + `chrony`/`gpsd`, SteamOS aarch64 repos |
+| `plasma-bigscreen` | `uconsole-<module>-plasma-bigscreen.img.xz` | Core + KDE Plasma Bigscreen (`plasma-desktop`, `plasma-workspace`, Dolphin, Konsole, Kate, Okular, Haruna), CUPS, Plasma Login Manager, auto DSI-1 panel rotation |
+| `niri-dux` | `uconsole-<module>-niri-dux.img.xz` | Core + Niri + Dux Shell/Greeter/Companions (`dsearch`, `dcal`, `dfiles`, `dgop`), Firefox, Thunar, Foot, Fuzzel, CUPS, systemd-wired `gnome-keyring` |
 
 See [CM4/CM5 core and desktop images](docs/desktop-images.md) for full package,
 service, keybinding, and host-builder details.
@@ -52,10 +52,14 @@ service, keybinding, and host-builder details.
 
    ```bash
    set -o pipefail
-   sha256sum -c uconsole-cm4-niri-dux.img.zst.sha256 &&
-   zstd -t uconsole-cm4-niri-dux.img.zst &&
-   zstd -dc uconsole-cm4-niri-dux.img.zst | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+   sha256sum -c uconsole-cm4-niri-dux.img.xz.sha256 &&
+   xz -t uconsole-cm4-niri-dux.img.xz &&
+   xz -dc uconsole-cm4-niri-dux.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
    ```
+
+   The archives use the ARM64 BCJ filter, so decompression needs `xz` 5.4 or
+   newer. Every current distribution qualifies; Ubuntu 22.04 ships 5.2 and
+   cannot read them.
 
 3. **First boot:** the matching uConsole kernel, firmware, display overlay,
    `zram`, `keyd` (`Left Alt` -> `Super`), AIO V2 overlays and services,

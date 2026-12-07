@@ -56,6 +56,8 @@ Server = https://mirrors.nju.edu.cn/archlinuxarm/$arch/$repo
 MIRRORS
     fi
     grep -qxF DisableSandbox /etc/pacman.conf || sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+    no_extract='NoExtract = usr/bin/dpdk-* usr/share/doc/* usr/share/gtk-doc/* usr/share/man/* usr/share/info/*'
+    grep -qxF "$no_extract" /etc/pacman.conf || sed -i "/^DisableSandbox$/a $no_extract" /etc/pacman.conf
     # An initramfs filtered by autodetect would pick up the virtual controller.
     sed -i '/^HOOKS=/s/\<autodetect\>[[:space:]]*//' /etc/mkinitcpio.conf
     if ! grep -qxF 'COMPRESSION="zstd"' /etc/mkinitcpio.conf; then
@@ -80,6 +82,27 @@ MIRRORS
             pacman -R --noconfirm --noprogressbar linux-aarch64
         fi
     fi
+    for fw_pkg in linux-firmware-broadcom linux-firmware-whence linux-firmware-realtek; do
+        if pacman -Q "$fw_pkg" >/dev/null 2>&1; then
+            pacman -D --asexplicit --noconfirm "$fw_pkg" >/dev/null
+        fi
+    done
+    remove_fw=()
+    for fw_pkg in linux-firmware linux-firmware-amd linux-firmware-amdgpu linux-firmware-atheros \
+        linux-firmware-cirrus linux-firmware-intel linux-firmware-mediatek linux-firmware-nvidia \
+        linux-firmware-other linux-firmware-radeon linux-firmware-ti; do
+        if pacman -Q "$fw_pkg" >/dev/null 2>&1; then
+            remove_fw+=("$fw_pkg")
+        fi
+    done
+    if (( ${#remove_fw[@]} > 0 )); then
+        step_log "base: remove unused firmware"
+        if [[ -s "$payload/stage/build-pacman-remove.conf" ]]; then
+            pacman --config "$payload/stage/build-pacman-remove.conf" -R --noconfirm --noprogressbar "${remove_fw[@]}"
+        else
+            pacman -R --noconfirm --noprogressbar "${remove_fw[@]}"
+        fi
+    fi
     step_log "base: keyring & system packages"
     keyring_op=-Sy
     if (( have_staged_sync )); then
@@ -87,7 +110,8 @@ MIRRORS
     fi
     "${pacman_cmd[@]}" "$keyring_op" --needed --noconfirm --noprogressbar archlinuxarm-keyring
     pacman-key --populate archlinuxarm
-    "${pacman_cmd[@]}" -Su --needed --noconfirm --noprogressbar "$kernel_pkg" linux-firmware \
+    "${pacman_cmd[@]}" -Su --needed --noconfirm --noprogressbar "$kernel_pkg" \
+        linux-firmware-broadcom linux-firmware-whence linux-firmware-realtek \
         pipewire pipewire-pulse wireplumber zram-generator keyd sudo
     test -s "/boot/vmlinuz-$kernel_pkg"
     test -s "/boot/overlays/clockworkpi-uconsole-$module.dtbo"
@@ -267,6 +291,11 @@ if [[ $profile != base ]]; then
     rm -f /etc/locale.conf /etc/localtime /etc/hostname
     python /run/image-build/configure-aio-boot "$module" /boot --check --verify-files
     "$payload/sdr/check-radio-launchers"
+    # Build-time documentation and introspection metadata are not needed on
+    # the device and would otherwise consume most of the release size budget.
+    step_log "prune build-time documentation"
+    rm -rf -- /usr/share/doc /usr/share/gtk-doc /usr/share/man /usr/share/info \
+        /usr/share/gir-1.0 /usr/lib/cmake
     printf '%s\n' "$module" > /etc/uconsole-compute-module
     pacman -Q > /etc/uconsole-image-packages.txt
     if [[ ! -s /etc/uconsole-image-profile ]] || [[ $(< /etc/uconsole-image-profile) != "$profile" ]]; then

@@ -57,7 +57,7 @@ jobs:
       - name: Check syntax and test release packaging
         run: |
           sudo apt-get update
-          sudo apt-get install -y zstd e2fsprogs
+          sudo apt-get install -y xz-utils e2fsprogs
           sh -n scripts/images/guest-init
           bash -n scripts/images/verify-guest-result
           for script in scripts/build-desktop-images.sh scripts/images/host-build-packages scripts/images/host-prefetch-packages scripts/install-ci-dependencies.sh scripts/prepare-release-assets.sh scripts/test-release-assets.sh scripts/images/lib/image/*.sh scripts/images/lib/packages/*.sh; do
@@ -290,10 +290,11 @@ jobs:
           set -euo pipefail
           (cd "$UCONSOLE_BUILD_DIR/downloads/pacman-sync" && sha256sum -c SHA256SUMS)
           cd "$RUNNER_TEMP/core-download"
-          sha256sum -c "uconsole-$UCONSOLE_MODULE-core.img.zst.sha256"
-          zstd -d --sparse "uconsole-$UCONSOLE_MODULE-core.img.zst" -o "$UCONSOLE_BUILD_DIR/$UCONSOLE_MODULE-core.img"
+          sha256sum -c "uconsole-$UCONSOLE_MODULE-core.img.xz.sha256"
+          xz -dc "uconsole-$UCONSOLE_MODULE-core.img.xz" \
+            | dd of="$UCONSOLE_BUILD_DIR/$UCONSOLE_MODULE-core.img" bs=4M conv=sparse status=none
           cp "$UCONSOLE_MODULE-core.key" "$UCONSOLE_BUILD_DIR/$UCONSOLE_MODULE-core.key"
-          rm -f "uconsole-$UCONSOLE_MODULE-core.img.zst"
+          rm -f "uconsole-$UCONSOLE_MODULE-core.img.xz"
           df -h "$UCONSOLE_BUILD_DIR"
       - name: Build desktop profile
         run: bash scripts/build-desktop-images.sh --reuse-core --no-raw "$PROFILE"
@@ -325,7 +326,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install verification tools
-        run: sudo apt-get update && sudo apt-get install -y zstd gh
+        run: sudo apt-get update && sudo apt-get install -y xz-utils gh
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ github.token }}
