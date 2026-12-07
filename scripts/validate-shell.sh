@@ -12,8 +12,8 @@ while IFS= read -r -d '' path; do
         */PKGBUILD) shell=bash ;;
         *)
             case "$first" in
-                '#!'*bash*) shell=bash ;;
-                '#!'*'/sh'|'#!'*'/env sh') shell=sh ;;
+                '#!'*bash*|'# shellcheck shell=bash'*) shell=bash ;;
+                '#!'*'/sh'|'#!'*'/env sh'|'# shellcheck shell=sh'*) shell=sh ;;
             esac
             ;;
     esac

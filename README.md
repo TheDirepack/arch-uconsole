@@ -102,9 +102,10 @@ Landlock sandbox requirement, fixing the clock and mirrors, and updating
 
 ## Repository layout
 
+- `Makefile` — Convenience targets for single-profile builds, `--dry-run`, host staging, single-package rebuilds (`rebuild-pkg PKG=<name>`), and `make check`.
 - `config/` — `config.txt` reference, `keyd` config, `zshrc`, D-Bus keyring activation, AIO V2 udev/systemd/chrony/gpsd configs, SteamOS pacman configs, and static `config/image/` rootfs overlays.
 - `scripts/` — `build-desktop-images.sh`, `fix-boot-firmware.sh`, `install-steamos-repos.sh`, `refresh-steamos-repos.sh`, `install-sec-tools.sh`, and package lists.
-- `scripts/images/` — Host prefetch (`host-prefetch-packages`), ARM64 cross-compilation (`host-build-packages`), Python wheelhouse (`host-build-wheels`), QEMU guest init/provisioning, and profile package lists.
+- `scripts/images/` — Host prefetch (`host-prefetch-packages`), ARM64 cross-compilation (`host-build-packages`), Python wheelhouse (`host-build-wheels`), modular helpers under `scripts/images/lib/` (`image/` and `packages/`), QEMU guest init/provisioning, and profile package lists.
 - `scripts/sdr/` — `aio-run` / `sdr-launch` wrappers, `aio-doctor`, `glycin-warmup.c`, and aarch64 `PKGBUILD` recipes under `scripts/sdr/pkgs/`.
 - `docs/` — Hardware, image, SDR, and tooling documentation.
 

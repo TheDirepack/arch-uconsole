@@ -60,9 +60,10 @@ jobs:
           sudo apt-get install -y zstd e2fsprogs
           sh -n scripts/images/guest-init
           bash -n scripts/images/verify-guest-result
-          for script in scripts/build-desktop-images.sh scripts/images/host-build-packages scripts/images/host-prefetch-packages scripts/install-ci-dependencies.sh scripts/prepare-release-assets.sh scripts/test-release-assets.sh; do
+          for script in scripts/build-desktop-images.sh scripts/images/host-build-packages scripts/images/host-prefetch-packages scripts/install-ci-dependencies.sh scripts/prepare-release-assets.sh scripts/test-release-assets.sh scripts/images/lib/image/*.sh scripts/images/lib/packages/*.sh; do
             bash -n "$script"
           done
+          python3 -m py_compile scripts/images/lib/packages/resolve-sysroot.py
           bash scripts/test-image-modules.sh
           bash scripts/test-release-assets.sh
       - name: Test durable guest completion verification
@@ -114,7 +115,7 @@ jobs:
           path: |
             ${{ runner.temp }}/package-bundle.tar
             ${{ runner.temp }}/package-bundle.tar.sha256
-          key: bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.snapshot.outputs.toolchain }}-${{ hashFiles('scripts/images/host-build-packages', 'scripts/images/host-build-wheels', 'scripts/sdr/pkgs/**', 'scripts/install-ci-dependencies.sh') }}-${{ steps.snapshot.outputs.digest }}
+          key: bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.snapshot.outputs.toolchain }}-${{ hashFiles('scripts/images/host-build-packages', 'scripts/images/lib/packages/**', 'scripts/images/host-build-wheels', 'scripts/sdr/pkgs/**', 'scripts/install-ci-dependencies.sh') }}-${{ steps.snapshot.outputs.digest }}
       - name: Restore compiler cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         id: compiler-cache
