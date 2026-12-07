@@ -134,7 +134,7 @@ package_image_output() (
     local profile=$1 card=$2
     local phase_start=$SECONDS
     local image="uconsole-$module-$profile.img"
-    trap 'rm -f -- "$output/$image.part.$$" "$output/$image.zst.part.$$" "$output/$image.zst.sha256.part.$$"' EXIT
+    trap 'rm -f -- "$output/$image.part.$$" "$output/$image.xz.part.$$" "$output/$image.xz.sha256.part.$$"' EXIT
 
     sfdisk --verify "$card"
 
@@ -143,22 +143,26 @@ package_image_output() (
     fi
 
     if (( ! no_compress )); then
-        local -a zstd_args=(-q -T"$zstd_threads")
+        # The ARM64 BCJ filter turns branch targets into absolute offsets
+        # before LZMA2 sees them, which is worth a few percent on a rootfs
+        # full of AArch64 executables. It only affects compression; any xz
+        # can decompress the stream.
+        local -a xz_args=(--arm64 --lzma2="preset=6" -T"$xz_threads")
         if (( fast_compress )); then
-            zstd_args+=(-1)
+            xz_args=(--arm64 --lzma2="preset=1" -T"$xz_threads")
         fi
-        zstd "${zstd_args[@]}" -c "$card" \
-            | tee "$output/$image.zst.part.$$" \
+        xz "${xz_args[@]}" -c "$card" \
+            | tee "$output/$image.xz.part.$$" \
             | sha256sum \
-            | awk -v f="$image.zst" '{print $1 "  " f}' > "$output/$image.zst.sha256.part.$$"
+            | awk -v f="$image.xz" '{print $1 "  " f}' > "$output/$image.xz.sha256.part.$$"
     fi
 
     if (( ! no_raw )); then
         mv "$output/$image.part.$$" "$output/$image"
     fi
     if (( ! no_compress )); then
-        mv "$output/$image.zst.part.$$" "$output/$image.zst"
-        mv "$output/$image.zst.sha256.part.$$" "$output/$image.zst.sha256"
+        mv "$output/$image.xz.part.$$" "$output/$image.xz"
+        mv "$output/$image.xz.sha256.part.$$" "$output/$image.xz.sha256"
     fi
     log_phase "package:$profile" "$phase_start"
 )

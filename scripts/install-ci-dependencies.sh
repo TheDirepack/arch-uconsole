@@ -13,7 +13,7 @@ case "${1:-}" in
         esac
         ;;
     image)
-        packages=(qemu-system-arm curl cpio dosfstools e2fsprogs mtools zstd util-linux fdisk
+        packages=(qemu-system-arm curl cpio dosfstools e2fsprogs mtools zstd xz-utils util-linux fdisk
             libarchive-tools python3 systemd desktop-file-utils)
         ;;
     *) echo "Usage: $0 packages|image" >&2; exit 2 ;;

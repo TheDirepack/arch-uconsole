@@ -13,9 +13,9 @@ and SteamOS aarch64 preview repositories. **Plasma Bigscreen** and
 
 | Profile | Output archive | Session | Display manager & locker |
 | --- | --- | --- | --- |
-| `core` | `uconsole-<module>-core.img.zst` | Console (`multi-user.target`) | Console login |
-| `plasma-bigscreen` | `uconsole-<module>-plasma-bigscreen.img.zst` | KDE Plasma Bigscreen (`plasma-meta`, `kde-applications-meta`, Haruna) | Plasma Login Manager (`plasmalogin`) & Plasma Screen Locker |
-| `niri-dux` | `uconsole-<module>-niri-dux.img.zst` | Niri + Dux Shell, Firefox, Thunar, Foot, Fuzzel, File Roller, Mousepad, Zathura, mpv | `greetd` + Dux Greeter (`dms-greeter`) & Dux lock screen |
+| `core` | `uconsole-<module>-core.img.xz` | Console (`multi-user.target`) | Console login |
+| `plasma-bigscreen` | `uconsole-<module>-plasma-bigscreen.img.xz` | KDE Plasma Bigscreen (`plasma-desktop`, `plasma-workspace`, Dolphin, Konsole, Kate, Okular, Haruna) | Plasma Login Manager (`plasmalogin`) & Plasma Screen Locker |
+| `niri-dux` | `uconsole-<module>-niri-dux.img.xz` | Niri + Dux Shell, Firefox, Thunar, Foot, Fuzzel, File Roller, Mousepad, Zathura, mpv | `greetd` + Dux Greeter (`dms-greeter`) & Dux lock screen |
 
 Each image records its module in `/etc/uconsole-compute-module`, profile in `/etc/uconsole-image-profile` and full installed package manifest in `/etc/uconsole-image-packages.txt`.
 
@@ -55,10 +55,10 @@ Each image records its module in `/etc/uconsole-compute-module`, profile in `/et
 
 ### KDE Plasma Bigscreen (`plasma-bigscreen`)
 
-- Installs `plasma-meta`, `kde-applications-meta` (Dolphin, Konsole, Kate,
-  Okular, Ark, Spectacle, etc.), Haruna, `breeze-plymouth`, `plymouth-kcm`,
+- Installs the curated Plasma Bigscreen set (`plasma-desktop`,
+  `plasma-workspace`, Dolphin, Konsole, Kate, Okular, Ark, Spectacle, etc.), Haruna, `breeze-plymouth`, `plymouth-kcm`,
   `fwupd`, `cups` + `cups-browsed`, `kwayland-integration`, `phonon-qt6-vlc`,
-  `tesseract-data-eng`, and `xsettingsd`.
+  and `xsettingsd`.
 - Configures `plasmalogin` with `plasma-bigscreen-wayland.desktop`
   preselected, plus `/etc/xdg/autostart/uconsole-rotate-panel.desktop` to rotate
   `DSI-1` right via `kscreen-doctor`.
@@ -79,6 +79,48 @@ Each image records its module in `/etc/uconsole-compute-module`, profile in `/et
   index the new user's home; calendar sync requires configuring an account in Dux
   Calendar.
 - Configures `greetd` + `dms-greeter` with `DSI-1` rotated `270` degrees.
+
+### Release size budget
+
+GitHub stores at most 2 GiB per release asset, so every image is built to
+compress into a single `.img.xz`. What keeps it there:
+
+- **xz with the ARM64 BCJ filter** (`xz --arm64 --lzma2=preset=6 -T4`) instead
+  of zstd. The filter rewrites AArch64 branch targets before LZMA2 sees them,
+  which is worth several percent on a rootfs full of AArch64 executables.
+  Decompressing needs xz 5.4.0 or newer.
+- **No man pages, info pages, package docs, gtk-doc, GObject introspection
+  sources, or CMake modules.** The build pacman config and the shipped
+  `/etc/pacman.conf` both carry
+  `NoExtract = usr/bin/dpdk-* usr/share/doc/* usr/share/gtk-doc/* usr/share/man/* usr/share/info/*`,
+  and the build prunes `/usr/share/{doc,gtk-doc,man,info,gir-1.0}` and
+  `/usr/lib/cmake`. Install packages normally; only their build-time docs are
+  skipped.
+- **Wi-Fi/baseband firmware only for hardware that exists**: `linux-firmware-broadcom`,
+  `linux-firmware-realtek`, and `linux-firmware-whence`. The amdgpu, intel,
+  nvidia, mediatek, atheros, and other subpackages are removed in the base
+  stage, which saves roughly 1 GiB uncompressed.
+- **`dpdk` data-plane binaries are not extracted.** `libuhd` depends on `dpdk`,
+  but the ~1.5 GiB of `/usr/bin/dpdk-*` tools are irrelevant on this hardware.
+- **libVLC ships the codecs, not the plugin museum.** `vlc-plugins-base`,
+  `vlc-plugins-video-output`, and the individual decode, subtitle, audio, and
+  device plugins (used by Phonon and any other libVLC consumer) replace
+  `vlc-plugins-all`, dropping the visualization, capture, streaming-server,
+  and optical extras together with their dependencies.
+- **Compact font set.** `noto-fonts`, `noto-fonts-emoji`, `ttf-meslo-nerd`
+  (the Nerd Font the Zsh prompt is configured for), and `wqy-microhei` remain.
+  `wqy-microhei` is a ~5 MiB Chinese/Japanese/Korean fallback; the full
+  `noto-fonts-cjk` (299 MiB, and poorly compressible) is not installed. Add it
+  for complete CJK coverage: `sudo pacman -S noto-fonts-cjk`.
+- **Plasma installs a curated set** (`plasma-desktop`, `plasma-workspace`,
+  Dolphin, Konsole, Kate, Okular, Ark, Spectacle, System Settings, and their
+  runtime needs) instead of `plasma-meta` + `kde-applications-meta`, which
+  otherwise pull Kdenlive, Calligra, Marble, KGeography, and similar
+  full-desktop applications.
+
+If a future profile still exceeds the limit, `scripts/prepare-release-assets.sh`
+keeps the numbered-part fallback; a split image is reassembled as described
+under [automated releases](#automated-releases).
 
 ### Preconfigured system services
 
@@ -203,7 +245,7 @@ reusable checkpoints (`<module>-common.img`, `<module>-core.img`) live in `.imag
 ### Host prerequisites
 
 - **Required host tools:** `qemu-system-aarch64`, `curl`, `cpio`, `dosfstools`,
-  `e2fsprogs`, `mtools`, `zstd`, `util-linux`, `libarchive` (`bsdtar`),
+  `e2fsprogs`, `mtools`, `xz-utils`, `zstd`, `util-linux`, `libarchive` (`bsdtar`),
   `python3` (with `pip` for the host wheelhouse), and `systemctl` (for
   host-staged enablement symlinks).
 - **Optional host ARM64 compilation:** native GCC/binutils on ARM64 or
@@ -268,14 +310,18 @@ and original-image checksums. Download all assets for your chosen profile.
 For example, to reconstruct a split Niri image:
 
 ```sh
-sha256sum -c uconsole-cm4-niri-dux.img.zst.parts.sha256
-cat uconsole-cm4-niri-dux.img.zst.part-* > uconsole-cm4-niri-dux.img.zst
-sha256sum -c uconsole-cm4-niri-dux.img.zst.sha256
-zstd -t uconsole-cm4-niri-dux.img.zst
+sha256sum -c uconsole-cm4-niri-dux.img.xz.parts.sha256
+cat uconsole-cm4-niri-dux.img.xz.part-* > uconsole-cm4-niri-dux.img.xz
+sha256sum -c uconsole-cm4-niri-dux.img.xz.sha256
+xz -t uconsole-cm4-niri-dux.img.xz
 ```
 
 For an unsplit image, skip the first two commands. Follow the usual flashing
 instructions after validation. These are flashable ARM disk images, not ISOs.
+
+Compression uses the ARM64 BCJ filter, so verification and decompression need
+`xz` 5.4.0 or newer (2022-12). Ubuntu 22.04's 5.2 and Debian 11's 5.2.5 fail
+with "Unsupported filter"; every current release is fine.
 
 ### How the host-first pipeline works
 
@@ -295,8 +341,8 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
    adaptive vCPUs (`min(host_cpus, 4)`), and RAM (`clamp(host_mem / 4, 2048, 4096)` MiB)
    to run offline `pacman`, `mkinitcpio`, and final session configuration.
 5. **Checkpoints & pipelined output:** reuses `.image-build/<module>-common.img` and
-   `.image-build/<module>-core.img` when inputs match, and writes `.img.zst` +
-   `.img.zst.sha256` in a single `zstd | tee | sha256sum` pass.
+   `.image-build/<module>-core.img` when inputs match, and writes `.img.xz` +
+   `.img.xz.sha256` in a single `xz | tee | sha256sum` pass.
 
 ### CLI options
 
@@ -308,9 +354,9 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `--reuse-core` | Reuse a matching Core checkpoint; reject an existing checkpoint with stale/missing input key or changed snapshot |
 | `--rebuild-base` | Force rebuilding `.image-build/<module>-common.img` |
 | `--rebuild-core` | Force rebuilding `.image-build/<module>-core.img` |
-| `--fast-compress` | Pass `-1` to `zstd` for faster compression |
-| `--no-compress` | Write only raw `.img` files in `images/` (skip `.img.zst` and `.sha256`) |
-| `--no-raw` | Write only `.img.zst` and `.sha256` in `images/` (skip raw `.img`) |
+| `--fast-compress` | Use `xz` preset 1 instead of preset 6 for faster compression (ARM64 BCJ is always applied) |
+| `--no-compress` | Write only raw `.img` files in `images/` (skip `.img.xz` and `.sha256`) |
+| `--no-raw` | Write only `.img.xz` and `.sha256` in `images/` (skip raw `.img`) |
 | `-h`, `--help` | Show CLI usage and environment overrides |
 
 ### Environment overrides
@@ -324,7 +370,7 @@ instructions after validation. These are flashable ARM disk images, not ISOs.
 | `UCONSOLE_VM_CPUS` | Override adaptive QEMU vCPU count (`min(host_cpus, 4)`) |
 | `UCONSOLE_VM_MEMORY` | Override adaptive QEMU RAM in MiB (`clamp(host_mem / 4, 2048, 4096)`) |
 | `UCONSOLE_VM_TIMEOUT` | QEMU guest timeout (default: `240m`) |
-| `UCONSOLE_ZSTD_THREADS` | `zstd` compression threads (default: `4`) |
+| `UCONSOLE_XZ_THREADS` | `xz` compression threads (default: `4`) |
 | `UCONSOLE_SKIP_HOST_PREFETCH` | Non-empty skips host pacman prefetch and falls back to VM downloads with `cache.img` |
 | `UCONSOLE_SKIP_HOST_WHEELS` | Non-empty skips host wheelhouse and stages raw `chirp-src` for VM `pip` |
 | `UCONSOLE_SKIP_HOST_CROSS` | Non-empty skips host ARM64 compilation |

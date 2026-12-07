@@ -16,7 +16,7 @@ if (( ${#profiles[@]} == 0 )); then profiles=(core plasma-bigscreen niri-dux); f
 mkdir "$dest"
 for profile in "${profiles[@]}"; do
     case "$profile" in core|plasma-bigscreen|niri-dux) ;; *) exit 2 ;; esac
-    name="uconsole-$module-$profile.img.zst"
+    name="uconsole-$module-$profile.img.xz"
     image="$src/$name"
     [[ -s $image && -s $image.sha256 ]]
     # Bind the supplied checksum to this exact image. Do not follow filenames
@@ -29,7 +29,7 @@ for profile in "${profiles[@]}"; do
     fi
     # Emit normalized checksum for the exact original filename.
     printf '%s  %s\n' "$expected" "$name" > "$dest/$name.sha256"
-    zstd -t "$image"
+    xz -t "$image"
     if (( $(stat -c %s "$image") <= limit )); then
         ln "$image" "$dest/$name" || cp "$image" "$dest/$name"
     else

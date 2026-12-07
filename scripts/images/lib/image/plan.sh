@@ -20,9 +20,9 @@ Options:
   --reuse-core      Reuse matching <module>-core.img; reject an existing stale checkpoint.
   --rebuild-base    Force rebuilding the <module>-common.img base checkpoint.
   --rebuild-core    Force rebuilding the <module>-core.img core checkpoint.
-  --fast-compress   Pass -1 to zstd for faster compression.
-  --no-compress     Write only raw .img files in images/ (skip .img.zst/.sha256).
-  --no-raw          Write only .img.zst and .sha256 in images/ (skip raw .img).
+  --fast-compress   Use xz preset 1 instead of preset 6 (with ARM64 BCJ).
+  --no-compress     Write only raw .img files in images/ (skip .img.xz/.sha256).
+  --no-raw          Write only .img.xz and .sha256 in images/ (skip raw .img).
   -h, --help        Show this help message and exit.
 
 Environment overrides:
@@ -33,7 +33,7 @@ Environment overrides:
   UCONSOLE_VM_CPUS           Override adaptive QEMU vCPU count
   UCONSOLE_VM_MEMORY         Override adaptive QEMU RAM in MiB
   UCONSOLE_VM_TIMEOUT        QEMU guest timeout (default: 240m)
-  UCONSOLE_ZSTD_THREADS      zstd compression threads (default: 4)
+  UCONSOLE_XZ_THREADS        xz compression threads (default: 4)
   UCONSOLE_SKIP_HOST_PREFETCH  Set non-empty to skip host pacman prefetch & attach cache.img
   UCONSOLE_SKIP_HOST_WHEELS    Set non-empty to skip host wheelhouse & stage raw chirp-src
   UCONSOLE_SKIP_HOST_CROSS     Set non-empty to skip host ARM64 compilation
@@ -192,7 +192,7 @@ compute_vm_resources() {
     fi
     vm_mem_mb=${UCONSOLE_VM_MEMORY:-$default_vm_mem_mb}
 
-    zstd_threads=${UCONSOLE_ZSTD_THREADS:-4}
+    xz_threads=${UCONSOLE_XZ_THREADS:-4}
 
     effective_parallel=0
     if (( parallel_desktops && ${#desktop_profiles[@]} > 1 )) && [[ -z ${UCONSOLE_SKIP_HOST_PREFETCH:-} ]]; then
@@ -201,7 +201,7 @@ compute_vm_resources() {
 }
 
 print_dry_run_plan() {
-    local base_status core_status prefetch_desc wheels_desc cross_desc parallel_desc compress_desc zstd_level
+    local base_status core_status prefetch_desc wheels_desc cross_desc parallel_desc compress_desc xz_level
     local -a dry_stage_profiles=()
 
     if (( need_base_build )); then
@@ -273,18 +273,18 @@ print_dry_run_plan() {
     if (( host_only )); then
         compress_desc="none (--host-only)"
     else
-        zstd_level="default"
+        xz_level="preset=6 + ARM64 BCJ"
         if (( fast_compress )); then
-            zstd_level="-1"
+            xz_level="preset=1 + ARM64 BCJ"
         fi
         if (( no_raw && no_compress )); then
             compress_desc="none (--no-raw and --no-compress)"
         elif (( no_compress )); then
             compress_desc="raw .img only (--no-compress)"
         elif (( no_raw )); then
-            compress_desc="zstd ($zstd_level, -T$zstd_threads) + sha256 only (--no-raw)"
+            compress_desc="xz ($xz_level, -T$xz_threads) + sha256 only (--no-raw)"
         else
-            compress_desc="raw .img + zstd ($zstd_level, -T$zstd_threads) + sha256"
+            compress_desc="raw .img + xz ($xz_level, -T$xz_threads) + sha256"
         fi
     fi
 
