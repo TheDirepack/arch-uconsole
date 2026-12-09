@@ -1,0 +1,14 @@
+{
+  "schema": 3,
+  "slug": "arch-uconsole",
+  "skills": {
+    "categories": [
+      "infra-devops"
+    ],
+    "include": []
+  },
+  "agents": {
+    "categories": [],
+    "include": []
+  }
+}
