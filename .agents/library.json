@@ -10,5 +10,9 @@
   "agents": {
     "categories": [],
     "include": []
+  },
+  "mcp": {
+    "categories": [],
+    "include": []
   }
 }
